@@ -63,6 +63,7 @@ import type {
   StatusDisponibilidade,
 } from './engine/editorHelpers';
 import { AuthScreen } from './components/AuthScreen';
+import { RoundSummaryPopupModal } from './components/RoundSummaryPopupModal';
 import type { NotificacaoSolicitacaoLiga } from './components/NotificationsBell';
 
 const NotificationsBell = lazy(() =>
@@ -111,11 +112,6 @@ const UserProfileModal = lazy(() =>
 );
 const TeamBuilderModal = lazy(() =>
   import('./components/TeamBuilderModal').then((m) => ({ default: m.TeamBuilderModal }))
-);
-const RoundSummaryPopupModal = lazy(() =>
-  import('./components/RoundSummaryPopupModal').then((m) => ({
-    default: m.RoundSummaryPopupModal,
-  }))
 );
 import {
   carregarSessaoLocal,
@@ -872,6 +868,8 @@ export function App() {
             // Silencioso
           }
           setPopupResumoRodada(ultimoResumo);
+          setAba('inicio');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       } catch {
         // Silencioso; tenta novamente no próximo ciclo
@@ -1641,6 +1639,7 @@ export function App() {
       );
       setEstado(proximoEstado);
       setRodadaResultadoAberta(resumoRodada.rodada);
+      setAba('inicio');
       setPopupResumoRodada(resumoRodada);
       try {
         localStorage.setItem(`resenha_fc_popup_visto_${usuarioId}`, String(resumoRodada.rodada));
