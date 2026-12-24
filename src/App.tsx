@@ -44,10 +44,12 @@ import {
   sincronizarEstadoComRodadaReferencia,
   validarImportacaoEstado,
   type EstadoJogo,
+  type HistoricoRodadaSalvo,
 } from './state/gameStore';
 import {
   apagarProgressoBanco,
   buscarProgressoBanco,
+  buscarRodadaReferenciaBanco,
   carregarUsuarioId,
   salvarProgressoBanco,
   salvarUsuarioId,
@@ -104,6 +106,11 @@ const UserProfileModal = lazy(() =>
 );
 const TeamBuilderModal = lazy(() =>
   import('./components/TeamBuilderModal').then((m) => ({ default: m.TeamBuilderModal }))
+);
+const RoundSummaryPopupModal = lazy(() =>
+  import('./components/RoundSummaryPopupModal').then((m) => ({
+    default: m.RoundSummaryPopupModal,
+  }))
 );
 import {
   carregarSessaoLocal,
@@ -221,6 +228,11 @@ export function App() {
   // Modal de ficha do jogador/técnico
   const [fichaJogadorId, setFichaJogadorId] = useState<number | null>(null);
   const [fichaTecnicoId, setFichaTecnicoId] = useState<number | null>(null);
+  // Pop-up automático exibido na hora em que uma rodada avança
+  const [popupResumoRodada, setPopupResumoRodada] = useState<HistoricoRodadaSalvo | null>(null);
+  const sincronizandoRodadaAoVivoRef = useRef(false);
+  const estadoRef = useRef<EstadoJogo | null>(null);
+  estadoRef.current = estado;
 
   // Edições de jogadores e técnicos
   const [edicoesJogadores, setEdicoesJogadores] = useState<Record<number, EdicaoJogador>>({});
@@ -643,6 +655,16 @@ export function App() {
               if (sincronizou) {
                 estadoFinal = proximoEstado;
                 precisaSubirLocal = true;
+                const ultimoResumo =
+                  proximoEstado.historicoRodadas[proximoEstado.historicoRodadas.length - 1];
+                if (ultimoResumo && ultimoResumo.escalacao.titulares.length > 0) {
+                  const chaveVisto = `resenha_fc_popup_visto_${uidAtual}`;
+                  const jaVisto = Number(localStorage.getItem(chaveVisto) || '0');
+                  if (jaVisto < ultimoResumo.rodada) {
+                    localStorage.setItem(chaveVisto, String(ultimoResumo.rodada));
+                    setPopupResumoRodada(ultimoResumo);
+                  }
+                }
               }
             }
 
@@ -734,6 +756,107 @@ export function App() {
     }
     return (await resp.json()) as DadosRodadaRevelada;
   }, []);
+
+  // Sincronização em tempo real: quando o admin avança a rodada, atualiza todos os usuários
+  // conectados na hora e abre o pop-up com a escalação, pontuação, valorização e patrimônio
+  useEffect(() => {
+    if (!usuarioLogado || !usuarioLogado.timeCriado || !bootstrap || ehAdmin) return;
+    let cancelado = false;
+
+    const verificarAvancoRodada = async () => {
+      if (cancelado || sincronizandoRodadaAoVivoRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const estAtual = estadoRef.current;
+      if (!estAtual || estAtual.rodadaAtual > APP_CONFIG.season.totalRounds) return;
+
+      const rodRef = await buscarRodadaReferenciaBanco();
+      if (cancelado || rodRef === null || rodRef <= estAtual.rodadaAtual) return;
+
+      sincronizandoRodadaAoVivoRef.current = true;
+      try {
+        const faltantes: number[] = [];
+        for (
+          let r = estAtual.rodadaAtual;
+          r < rodRef && r <= APP_CONFIG.season.totalRounds;
+          r++
+        ) {
+          if (!estAtual.rodadasReveladas[r]) {
+            faltantes.push(r);
+          }
+        }
+        const baixadas = await Promise.all(faltantes.map((r) => buscarDadosRodada(r)));
+        if (cancelado) return;
+
+        const estMaisRecente = estadoRef.current;
+        if (!estMaisRecente || rodRef <= estMaisRecente.rodadaAtual) return;
+
+        const mapaDados: Record<number, DadosRodadaRevelada> = {
+          ...estMaisRecente.rodadasReveladas,
+        };
+        for (const d of baixadas) {
+          mapaDados[d.rodada] = d;
+        }
+
+        const { proximoEstado, sincronizou } = sincronizarEstadoComRodadaReferencia(
+          estMaisRecente,
+          rodRef,
+          mapaDados,
+          bootstrap
+        );
+        if (!sincronizou) return;
+
+        setEstado(proximoEstado);
+        ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(proximoEstado);
+        void persistirNoBanco(proximoEstado, bootstrap, usuarioLogado.usuarioId, {
+          incluirTodoHistorico: true,
+        });
+
+        const ultimoResumo =
+          proximoEstado.historicoRodadas[proximoEstado.historicoRodadas.length - 1];
+        if (ultimoResumo) {
+          try {
+            localStorage.setItem(
+              `resenha_fc_popup_visto_${usuarioLogado.usuarioId}`,
+              String(ultimoResumo.rodada)
+            );
+          } catch {
+            // Silencioso
+          }
+          setPopupResumoRodada(ultimoResumo);
+        }
+      } catch {
+        // Silencioso; tenta novamente no próximo ciclo
+      } finally {
+        sincronizandoRodadaAoVivoRef.current = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void verificarAvancoRodada();
+    }, 6000);
+
+    const onFocusOuVisivel = () => {
+      if (document.visibilityState === 'visible') {
+        void verificarAvancoRodada();
+      }
+    };
+    window.addEventListener('focus', onFocusOuVisivel);
+    document.addEventListener('visibilitychange', onFocusOuVisivel);
+
+    return () => {
+      cancelado = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocusOuVisivel);
+      document.removeEventListener('visibilitychange', onFocusOuVisivel);
+    };
+  }, [
+    usuarioLogado,
+    bootstrap,
+    ehAdmin,
+    buscarDadosRodada,
+    calcularAssinaturaEscalacao,
+    persistirNoBanco,
+  ]);
 
   // Recarrega rodadas já concluídas caso não estejam em memória (ex.: após carregar do servidor ou importar backup)
   const rodadasFaltandoKey = useMemo(() => {
@@ -1469,10 +1592,16 @@ export function App() {
       );
       setEstado(proximoEstado);
       setRodadaResultadoAberta(resumoRodada.rodada);
-      setAba('resultado');
+      setPopupResumoRodada(resumoRodada);
+      try {
+        localStorage.setItem(`resenha_fc_popup_visto_${usuarioId}`, String(resumoRodada.rodada));
+      } catch {
+        // Silencioso
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
       // Persiste imediatamente a rodada concluída + escalação da nova rodada no MotherDuck
+      // (isso atualiza a rodadaReferencia global para todos os usuários conectados)
       void persistirNoBanco(proximoEstado, bootstrap, usuarioId, {
         rodadasEspecificas: [resumoRodada.rodada],
       });
@@ -1635,6 +1764,22 @@ export function App() {
           if (resSync.sincronizou) {
             estadoBase = resSync.proximoEstado;
             sincronizouRef = true;
+            const ultimoResumo =
+              resSync.proximoEstado.historicoRodadas[
+                resSync.proximoEstado.historicoRodadas.length - 1
+              ];
+            if (ultimoResumo && ultimoResumo.escalacao.titulares.length > 0) {
+              try {
+                const chaveVisto = `resenha_fc_popup_visto_${uidAlvo}`;
+                const jaVisto = Number(localStorage.getItem(chaveVisto) || '0');
+                if (jaVisto < ultimoResumo.rodada) {
+                  localStorage.setItem(chaveVisto, String(ultimoResumo.rodada));
+                  setPopupResumoRodada(ultimoResumo);
+                }
+              } catch {
+                setPopupResumoRodada(ultimoResumo);
+              }
+            }
           }
         }
 
@@ -2537,8 +2682,34 @@ export function App() {
         </div>
       </nav>
 
-      {/* Modal de Ficha do Jogador ou Técnico */}
+      {/* Modais globais */}
       <Suspense fallback={null}>
+        {/* Pop-up automático de fechamento da rodada com campinho, pontuação, valorização e patrimônio */}
+        {popupResumoRodada && (
+          <RoundSummaryPopupModal
+            resumo={popupResumoRodada}
+            dadosRodada={estado.rodadasReveladas[popupResumoRodada.rodada]}
+            proximaRodada={estado.rodadaAtual}
+            clubesPorId={clubesPorId}
+            jogadoresPorId={jogadoresPorId}
+            tecnicosPorId={tecnicosPorId}
+            onAbrirFichaJogador={setFichaJogadorId}
+            onAbrirFichaTecnico={setFichaTecnicoId}
+            onVerDetalhesRodada={(r) => {
+              setPopupResumoRodada(null);
+              setRodadaResultadoAberta(r);
+              setAba('resultado');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onIrParaEscalacao={() => {
+              setPopupResumoRodada(null);
+              setAba(temporadaEncerrada ? 'historico' : 'escalacao');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onClose={() => setPopupResumoRodada(null)}
+          />
+        )}
+
         <AnimatePresence>
           {(fichaJog || fichaTec) && (
             <PlayerModal

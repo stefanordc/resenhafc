@@ -652,7 +652,7 @@ export function PitchView({
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+        <div className="flex flex-col items-stretch gap-2.5">
           {!confirmada ? (
             <motion.button
               type="button"
@@ -660,29 +660,33 @@ export function PitchView({
               whileHover={validacao.valida ? { scale: 1.01 } : undefined}
               whileTap={validacao.valida ? { scale: 0.98 } : undefined}
               onClick={() => setModalConfirmar(true)}
-              className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3.5 text-sm font-black text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none transition-colors"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3.5 text-sm font-black text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none transition-colors"
             >
               <ShieldCheck className="h-5 w-5" />
               Confirmar escalação da Rodada {rodadaAtual}
             </motion.button>
           ) : (
             <>
-              <div className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500/15 px-4 py-3 text-sm font-bold text-emerald-300 ring-1 ring-emerald-400/35">
+              <div className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500/15 px-4 py-3 text-sm font-bold text-emerald-300 ring-1 ring-emerald-400/35 text-center">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 {podeAvancarRodada
-                  ? 'Escalação salva! Você ainda pode editar antes de avançar.'
+                  ? `Escalação confirmada para a Rodada ${rodadaAtual}! Você ainda pode editar antes de avançar.`
                   : `Escalação confirmada para a Rodada ${rodadaAtual}! Você ainda pode editar até o fechamento da rodada.`}
               </div>
               {podeAvancarRodada && (
                 <motion.button
                   type="button"
                   disabled={carregandoAvanco || !validacao.valida}
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.97 }}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.98 }}
                   onClick={onAvancarRodada}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 py-3.5 text-sm font-black text-slate-950 shadow-lg shadow-amber-400/25 hover:bg-amber-300 disabled:opacity-60 transition-colors"
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 py-3.5 text-sm font-black text-slate-950 shadow-lg shadow-amber-400/25 hover:bg-amber-300 disabled:opacity-60 transition-colors"
                 >
-                  {carregandoAvanco ? 'Apitando o jogo...' : 'Avançar'}
+                  {carregandoAvanco
+                    ? 'Apitando o jogo e atualizando todos os técnicos...'
+                    : rodadaAtual < APP_CONFIG.season.totalRounds
+                      ? `Avançar para a Rodada ${rodadaAtual + 1}`
+                      : 'Encerrar Rodada 38 e finalizar temporada'}
                   <ArrowRight className="h-5 w-5" />
                 </motion.button>
               )}
