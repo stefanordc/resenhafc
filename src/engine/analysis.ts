@@ -287,7 +287,16 @@ export function gerarAnalisePosRodada(params: {
         jogou: Boolean(pontTec),
         variacaoPreco: valorizacaoTecnico?.variacao ?? 0,
         motivo: pontTec
-          ? `Média ${pontTec.mediaTitulares.toFixed(2).replace('.', ',')} + bônus ${pontTec.bonus >= 0 ? '+' : ''}${pontTec.bonus}`
+          ? [
+              `Média ${pontTec.mediaTitulares.toFixed(2).replace('.', ',')}`,
+              `bônus ${pontTec.bonus >= 0 ? '+' : ''}${pontTec.bonus}`,
+              pontTec.bonusGols
+                ? `gols ${pontTec.bonusGols > 0 ? '+' : ''}${pontTec.bonusGols.toFixed(2).replace('.', ',')}`
+                : null,
+              pontTec.bonusSemSofrerGol ? `SG +${pontTec.bonusSemSofrerGol}` : null,
+            ]
+              .filter(Boolean)
+              .join(' • ')
           : 'Não comandou clube na rodada',
       });
     }

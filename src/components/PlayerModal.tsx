@@ -75,7 +75,14 @@ export function PlayerModal({
         return {
           rodada: rod.rodada,
           pontos: res.total,
-          resumo: `Média ${res.mediaTitulares.toFixed(2)} + bônus ${res.bonus >= 0 ? '+' : ''}${res.bonus} (${res.resultado})`,
+          resumo: [
+            `Média ${res.mediaTitulares.toFixed(2).replace('.', ',')}`,
+            `bônus ${res.bonus >= 0 ? '+' : ''}${res.bonus} (${res.resultado})`,
+            res.bonusGols ? `gols ${res.bonusGols > 0 ? '+' : ''}${res.bonusGols.toFixed(2).replace('.', ',')}` : null,
+            res.bonusSemSofrerGol ? `SG +${res.bonusSemSofrerGol}` : null,
+          ]
+            .filter(Boolean)
+            .join(' • '),
         };
       }
       return null;

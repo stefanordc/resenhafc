@@ -84,6 +84,9 @@ SCORING: dict[str, float] = {
     "falta_cometida": -0.3,
     "pen_cometido": -2.0,
     "passe_errado": -0.1,
+    "tec_gol_marcado": 0.2,
+    "tec_gol_sofrido": -0.2,
+    "tec_sg": 5.0,
 }
 
 
@@ -782,10 +785,10 @@ def main() -> None:
                 id_j = p["idJogo"]
                 gm, gv = p["golsMandante"], p["golsVisitante"]
                 lados = [
-                    (p["idMandante"], p["idVisitante"], "V" if gm > gv else ("E" if gm == gv else "D")),
-                    (p["idVisitante"], p["idMandante"], "V" if gv > gm else ("E" if gv == gm else "D")),
+                    (p["idMandante"], p["idVisitante"], "V" if gm > gv else ("E" if gm == gv else "D"), gm, gv),
+                    (p["idVisitante"], p["idMandante"], "V" if gv > gm else ("E" if gv == gm else "D"), gv, gm),
                 ]
-                for id_c, id_adv, res_jogo in lados:
+                for id_c, id_adv, res_jogo, gp, gc in lados:
                     tec_info = tecnicos_por_jogo_clube.get((id_j, id_c))
                     if not tec_info:
                         continue
@@ -795,7 +798,11 @@ def main() -> None:
                     p_clube = metade_atual.get(id_c, "baixo")
                     p_adv = metade_atual.get(id_adv, "baixo")
                     bonus = calcular_bonus_tecnico(p_clube, p_adv, res_jogo)
-                    total_tec = round2(media_tits + bonus)
+                    bonus_gols = round2(
+                        gp * SCORING["tec_gol_marcado"] + gc * SCORING["tec_gol_sofrido"]
+                    )
+                    bonus_sg = SCORING["tec_sg"] if gc == 0 else 0.0
+                    total_tec = round2(media_tits + bonus + bonus_gols + bonus_sg)
 
                     if temp < 2026:
                         k_tec = (id_tec, temp, div)
@@ -827,6 +834,10 @@ def main() -> None:
                             "idJogo": id_j,
                             "mediaTitulares": media_tits,
                             "bonus": bonus,
+                            "golsPro": gp,
+                            "golsContra": gc,
+                            "bonusGols": bonus_gols,
+                            "bonusSemSofrerGol": bonus_sg,
                             "total": total_tec,
                             "parteClube": p_clube,
                             "parteAdversario": p_adv,

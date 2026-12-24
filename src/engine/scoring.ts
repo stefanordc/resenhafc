@@ -135,17 +135,35 @@ export function calcularPontosTecnico(
   pontosTitulares: number[],
   parteClube: MetadeTabela,
   parteAdversario: MetadeTabela,
-  resultado: ResultadoPartida
+  resultado: ResultadoPartida,
+  golsPro?: number,
+  golsContra?: number
 ): ResultadoPontosTecnico {
+  const S = APP_CONFIG.scoring;
   const mediaTitulares =
     pontosTitulares.length > 0
       ? round2(pontosTitulares.reduce((acc, p) => acc + p, 0) / pontosTitulares.length)
       : 0;
   const bonus = calcularBonusTecnico(parteClube, parteAdversario, resultado);
-  const total = round2(mediaTitulares + bonus);
+  const temPlacar = golsPro !== undefined && golsContra !== undefined;
+  const gp = Math.max(0, golsPro ?? 0);
+  const gc = Math.max(0, golsContra ?? 0);
+  const bonusGols = temPlacar
+    ? round2(gp * S.tecnicoGolMarcado + gc * S.tecnicoGolSofrido)
+    : 0;
+  const bonusSemSofrerGol = temPlacar && gc === 0 ? S.tecnicoSemSofrerGol : 0;
+  const total = round2(mediaTitulares + bonus + bonusGols + bonusSemSofrerGol);
   return {
     mediaTitulares,
     bonus,
+    ...(temPlacar
+      ? {
+          golsPro: gp,
+          golsContra: gc,
+          bonusGols,
+          bonusSemSofrerGol,
+        }
+      : {}),
     total,
     parteClube,
     parteAdversario,

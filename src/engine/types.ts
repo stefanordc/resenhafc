@@ -79,6 +79,10 @@ export type ResultadoPartida = 'V' | 'E' | 'D';
 export interface ResultadoPontosTecnico {
   mediaTitulares: number;
   bonus: number;
+  golsPro?: number;
+  golsContra?: number;
+  bonusGols?: number;
+  bonusSemSofrerGol?: number;
   total: number;
   parteClube: MetadeTabela;
   parteAdversario: MetadeTabela;

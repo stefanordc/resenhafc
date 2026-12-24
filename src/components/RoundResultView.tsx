@@ -621,7 +621,18 @@ export function RoundResultView({
                     </div>
                     <div className="text-[11px] text-purple-200/80">
                       {pontTec
-                        ? `Média titulares ${pontTec.mediaTitulares.toFixed(2).replace('.', ',')} + bônus ${pontTec.bonus >= 0 ? '+' : ''}${pontTec.bonus} (${pontTec.parteClube} × ${pontTec.parteAdversario}, ${pontTec.resultado})`
+                        ? [
+                            `Média titulares ${pontTec.mediaTitulares.toFixed(2).replace('.', ',')}`,
+                            `Bônus ${pontTec.bonus >= 0 ? '+' : ''}${pontTec.bonus} (${pontTec.resultado})`,
+                            pontTec.bonusGols !== undefined && pontTec.bonusGols !== 0
+                              ? `Gols ${pontTec.bonusGols > 0 ? '+' : ''}${pontTec.bonusGols.toFixed(2).replace('.', ',')}`
+                              : null,
+                            pontTec.bonusSemSofrerGol
+                              ? `Sem sofrer gol +${pontTec.bonusSemSofrerGol}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' • ')
                         : 'Não comandou clube nesta rodada (0,00)'}
                     </div>
                   </div>

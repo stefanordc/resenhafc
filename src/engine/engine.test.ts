@@ -277,11 +277,38 @@ describe('Técnico e classificação', () => {
     expect(calcularBonusTecnico('baixo', 'baixo', 'D')).toBe(-1);
   });
 
-  it('calcula pontos do técnico como média dos titulares + bônus', () => {
-    const res = calcularPontosTecnico([10, 5, 2, 0, 8, 4, 6, 3, 7, 5, 5], 'baixo', 'cima', 'V');
-    expect(res.mediaTitulares).toBe(5);
-    expect(res.bonus).toBe(3);
-    expect(res.total).toBe(8);
+  it('calcula pontos do técnico como média dos titulares + bônus de resultado + gols (+0,20/-0,20) + SG (+5)', () => {
+    // Sem placar informado (compatibilidade) -> apenas média + bônus
+    const base = calcularPontosTecnico([10, 5, 2, 0, 8, 4, 6, 3, 7, 5, 5], 'baixo', 'cima', 'V');
+    expect(base.mediaTitulares).toBe(5);
+    expect(base.bonus).toBe(3);
+    expect(base.total).toBe(8);
+
+    // Vitória por 2x0 (sem sofrer gol): média 5 + bônus 3 + gols (+0,40) + SG (+5) = 13,40
+    const comSG = calcularPontosTecnico(
+      [10, 5, 2, 0, 8, 4, 6, 3, 7, 5, 5],
+      'baixo',
+      'cima',
+      'V',
+      2,
+      0
+    );
+    expect(comSG.bonusGols).toBe(0.4);
+    expect(comSG.bonusSemSofrerGol).toBe(5);
+    expect(comSG.total).toBe(13.4);
+
+    // Derrota por 1x3 (sofreu 3 gols, marcou 1): média 5 + bônus -2 + gols (-0,40) + SG (0) = 2,60
+    const sofreuGols = calcularPontosTecnico(
+      [10, 5, 2, 0, 8, 4, 6, 3, 7, 5, 5],
+      'cima',
+      'baixo',
+      'D',
+      1,
+      3
+    );
+    expect(sofreuGols.bonusGols).toBe(-0.4);
+    expect(sofreuGols.bonusSemSofrerGol).toBe(0);
+    expect(sofreuGols.total).toBe(2.6);
   });
 
   it('usa tabela de 2025 nas rodadas 1 a 5 (com promovidos na parte de baixo) e tabela atual a partir da 6', () => {

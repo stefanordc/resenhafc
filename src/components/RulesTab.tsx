@@ -140,8 +140,22 @@ export function RulesTab({ fatorSerieB, kValorizacao }: RulesTabProps) {
       <div className="rounded-2xl border border-white/10 bg-slate-900/85 p-4 space-y-3">
         <h3 className="text-base font-black text-purple-300">4. Pontuação do técnico</h3>
         <p className="text-xs sm:text-sm text-slate-300">
-          Pontos = <strong>média dos titulares do clube na partida + bônus</strong>. Parte de cima é do 1º ao 10º; parte de baixo é do 11º ao 20º. Nas rodadas 1 a 5 vale a tabela final de 2025 (com os 4 promovidos na parte de baixo).
+          Pontos = <strong>média dos titulares do clube na partida + bônus de resultado + saldo de gols do clube + bônus sem sofrer gol</strong>. Parte de cima é do 1º ao 10º; parte de baixo é do 11º ao 20º. Nas rodadas 1 a 5 vale a tabela final de 2025 (com os 4 promovidos na parte de baixo).
         </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs tabular-nums">
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/30 px-3 py-2 flex items-center justify-between">
+            <span className="font-semibold text-slate-200">Cada gol marcado pelo clube</span>
+            <strong className="font-black text-emerald-300">+0,20</strong>
+          </div>
+          <div className="rounded-xl border border-rose-500/25 bg-rose-950/30 px-3 py-2 flex items-center justify-between">
+            <span className="font-semibold text-slate-200">Cada gol sofrido pelo clube</span>
+            <strong className="font-black text-rose-300">-0,20</strong>
+          </div>
+          <div className="rounded-xl border border-amber-400/25 bg-amber-950/30 px-3 py-2 flex items-center justify-between">
+            <span className="font-semibold text-slate-200">Jogo sem sofrer gols (SG)</span>
+            <strong className="font-black text-amber-300">+5</strong>
+          </div>
+        </div>
         <div className="overflow-x-auto rounded-xl border border-white/10">
           <table className="w-full min-w-[380px] text-left text-xs sm:text-sm tabular-nums">
             <thead className="bg-white/5 text-slate-400">

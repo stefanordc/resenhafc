@@ -66,6 +66,9 @@ export const APP_CONFIG = {
     faltaCometida: -0.3,
     penaltiCometido: -2,
     passeErrado: -0.1,
+    tecnicoGolMarcado: 0.2,
+    tecnicoGolSofrido: -0.2,
+    tecnicoSemSofrerGol: 5,
   },
   storageKey: 'fantasy_br2026_state_v1',
 } as const;
