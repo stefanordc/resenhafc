@@ -33,6 +33,9 @@ import {
   calcularBonusTecnico,
   calcularClassificacao,
   calcularClassificacaoLiga,
+  calcularEstatisticasJogadoresCampeonato,
+  calcularEstatisticasMeuTime,
+  calcularEstatisticasTecnicosCampeonato,
   calcularFatorSerieB,
   calcularKCalibrado,
   calcularMetaValorizacao,
@@ -1277,5 +1280,254 @@ describe('Roteamento por URL de páginas e abas', () => {
     expect(normalizarTextoBusca('São Paulo').includes(normalizarTextoBusca('sao paulo'))).toBe(true);
     expect(normalizarTextoBusca('Grêmio').includes(normalizarTextoBusca('gremio'))).toBe(true);
     expect(normalizarTextoBusca('Léo Ortiz').includes(normalizarTextoBusca('leo ortiz'))).toBe(true);
+  });
+
+  it('interpreta e constrói corretamente as rotas da página Estatísticas e suas 3 abas', () => {
+    expect(parsearRota('/estatisticas')).toMatchObject({
+      aba: 'estatisticas',
+      subAbaEstatisticas: 'meu_time',
+    });
+    expect(parsearRota('/estatisticas/meu-time')).toMatchObject({
+      aba: 'estatisticas',
+      subAbaEstatisticas: 'meu_time',
+    });
+    expect(parsearRota('/estatisticas/jogadores')).toMatchObject({
+      aba: 'estatisticas',
+      subAbaEstatisticas: 'jogadores',
+    });
+    expect(parsearRota('/estatisticas/tecnicos')).toMatchObject({
+      aba: 'estatisticas',
+      subAbaEstatisticas: 'tecnicos',
+    });
+
+    expect(construirCaminhoAba('estatisticas')).toBe('/estatisticas/meu-time');
+    expect(construirCaminhoAba('estatisticas', { subAbaEstatisticas: 'jogadores' })).toBe(
+      '/estatisticas/jogadores'
+    );
+    expect(construirCaminhoAba('estatisticas', { subAbaEstatisticas: 'tecnicos' })).toBe(
+      '/estatisticas/tecnicos'
+    );
+  });
+});
+
+describe('Estatísticas (Meu Time, Jogadores e Técnicos)', () => {
+  it('acumula gols, assistências, escalações e pontuação no Meu Time mesmo quando o jogador troca de clube', () => {
+    const origemBase = {
+      origem: 'sem_historico' as const,
+      temporadaUsada: null,
+      jogos: 0,
+      somaPontosBruta: 0,
+      mediaBruta: null,
+      notaAjustada: null,
+      percentil: 0.35,
+    };
+
+    const jogadoresPorId = new Map([
+      [
+        10,
+        {
+          id: 10,
+          nome: 'Artilheiro Viajante',
+          posicao: 'ATA' as Posicao,
+          posicaoDetalhada: 'ATA' as const,
+          idClubeInicial: 1,
+          urlFoto: null,
+          precoInicial: 10,
+          origemPreco: origemBase,
+          historico: [],
+        },
+      ],
+      [
+        20,
+        {
+          id: 20,
+          nome: 'Garçom Fiel',
+          posicao: 'MEI' as Posicao,
+          posicaoDetalhada: 'MEI' as const,
+          idClubeInicial: 1,
+          urlFoto: null,
+          precoInicial: 8,
+          origemPreco: origemBase,
+          historico: [],
+        },
+      ],
+    ]);
+
+    const criarStat = (
+      idJogador: number,
+      idClube: number,
+      posicao: Posicao,
+      gols: number,
+      assistencias: number
+    ) => ({
+      idJogo: 1000 + idClube,
+      idJogador,
+      idClube,
+      posicao,
+      titular: true,
+      minutosJogados: 90,
+      gols,
+      assistencias,
+      finalizacoesTrave: 0,
+      finalizacoesNoGolNaoEntrou: 1,
+      finalizacoesFora: 1,
+      faltasSofridas: 1,
+      penaltisSofridos: 0,
+      desarmes: 2,
+      golsSofridos: 0,
+      defesasTotais: 0,
+      defesasDificeis: 0,
+      penaltisDefendidos: 0,
+      penaltisPerdidos: 0,
+      penaltisPerdidosFora: 0,
+      penaltisPerdidosDefendido: 0,
+      penaltisPerdidosTrave: 0,
+      impedimentos: 0,
+      golsContra: 0,
+      cartoesAmarelos: 0,
+      cartoesVermelhos: 0,
+      faltasCometidas: 0,
+      penaltisCometidos: 0,
+      passesErrados: 0,
+    });
+
+    const rodadasReveladas: Record<number, DadosRodadaRevelada> = {
+      1: {
+        rodada: 1,
+        partidas: [],
+        estatisticasJogadores: {
+          10: criarStat(10, 1, 'ATA', 2, 0), // Clube 1: 2 gols
+          20: criarStat(20, 1, 'MEI', 0, 2), // Clube 1: 2 assistências
+        },
+        pontuacoesJogadores: {
+          10: { total: 22.5, itens: [], jogou: true },
+          20: { total: 14.0, itens: [], jogou: true },
+        },
+        pontuacoesTecnicos: {},
+        transferenciasReveladas: [{ idJogador: 10, novoIdClube: 2 }],
+        tecnicosClubeRevelados: [],
+      },
+      2: {
+        rodada: 2,
+        partidas: [],
+        estatisticasJogadores: {
+          10: criarStat(10, 2, 'ATA', 1, 1), // Agora no Clube 2: +1 gol, +1 assistência
+          20: criarStat(20, 1, 'MEI', 0, 1), // Clube 1: +1 assistência
+        },
+        pontuacoesJogadores: {
+          10: { total: 17.5, itens: [], jogou: true },
+          20: { total: 8.5, itens: [], jogou: true },
+        },
+        pontuacoesTecnicos: {},
+        transferenciasReveladas: [],
+        tecnicosClubeRevelados: [],
+      },
+    };
+
+    const historico = [
+      {
+        rodada: 1,
+        escalacao: { formacao: '4-3-3' as const, titulares: [10, 20], reservas: {}, idTecnico: null },
+        pontosTotal: 36.5,
+        pontosTecnico: 0,
+        patrimonioAntes: 100,
+        patrimonioDepois: 106.2,
+        caixaDepois: 86.2,
+        variacaoPatrimonio: 6.2,
+        substituicoes: [],
+        valorizacoesJogadores: {},
+        valorizacaoTecnico: null,
+      },
+      {
+        rodada: 2,
+        escalacao: { formacao: '4-3-3' as const, titulares: [10, 20], reservas: {}, idTecnico: null },
+        pontosTotal: 26.0,
+        pontosTecnico: 0,
+        patrimonioAntes: 106.2,
+        patrimonioDepois: 109.8,
+        caixaDepois: 89.8,
+        variacaoPatrimonio: 3.6,
+        substituicoes: [],
+        valorizacoesJogadores: {},
+        valorizacaoTecnico: null,
+      },
+    ];
+
+    const stats = calcularEstatisticasMeuTime({
+      historico,
+      rodadasReveladas,
+      jogadoresPorId,
+      clubesAtuaisJogadores: { 10: 2, 20: 1 },
+    });
+
+    expect(stats.seriesRodadas).toEqual([
+      { rodada: 1, pontos: 36.5, patrimonio: 106.2, gols: 2, assistencias: 2 },
+      { rodada: 2, pontos: 26, patrimonio: 109.8, gols: 1, assistencias: 2 },
+    ]);
+    expect(stats.totalGols).toBe(3);
+    expect(stats.totalAssistencias).toBe(4);
+
+    // Jogador 10 somou os gols dos dois clubes (2 + 1 = 3) e pontuações (22.5 + 17.5 = 40)
+    expect(stats.topArtilheiros[0]).toMatchObject({
+      id: 10,
+      idClubeAtual: 2,
+      gols: 3,
+      assistencias: 1,
+      escalacoes: 2,
+      pontosTotal: 40,
+      mediaPontos: 20,
+    });
+    expect(stats.topAssistentes[0]).toMatchObject({
+      id: 20,
+      assistencias: 3,
+      escalacoes: 2,
+      pontosTotal: 22.5,
+    });
+    expect(stats.topPontuadores[0]?.id).toBe(10);
+    expect(stats.topMaisEscalados).toHaveLength(2);
+  });
+
+  it('consolida tabelões de jogadores e técnicos do campeonato a partir das rodadas reveladas', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const r1 = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'rodadas/rodada-01.json'), 'utf-8')
+    ) as DadosRodadaRevelada;
+    const r2 = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'rodadas/rodada-02.json'), 'utf-8')
+    ) as DadosRodadaRevelada;
+
+    const jogadoresPorId = new Map(bootstrap.jogadores.map((j) => [j.id, j]));
+    const tecnicosPorId = new Map(bootstrap.tecnicos.map((t) => [t.id, t]));
+    const clubesJ = Object.fromEntries(bootstrap.jogadores.map((j) => [j.id, j.idClubeInicial]));
+    const clubesT = Object.fromEntries(bootstrap.tecnicos.map((t) => [t.id, t.idClubeInicial]));
+
+    const linhasJog = calcularEstatisticasJogadoresCampeonato({
+      rodadasReveladas: { 1: r1, 2: r2 },
+      jogadoresPorId,
+      clubesAtuaisJogadores: clubesJ,
+    });
+    expect(linhasJog.length).toBeGreaterThan(250);
+    for (const l of linhasJog) {
+      expect(l.jogos).toBeGreaterThanOrEqual(1);
+      expect(l.minutos).toBeGreaterThan(0);
+      expect(l.minutosPorJogo).toBeCloseTo(l.minutos / l.jogos, 1);
+      expect(l.mediaPontos).toBeCloseTo(l.pontosTotal / l.jogos, 1);
+    }
+
+    const linhasTec = calcularEstatisticasTecnicosCampeonato({
+      rodadasReveladas: { 1: r1, 2: r2 },
+      tecnicosPorId,
+      clubesAtuaisTecnicos: clubesT,
+    });
+    expect(linhasTec.length).toBeGreaterThanOrEqual(20);
+    for (const t of linhasTec) {
+      expect(t.jogos).toBeGreaterThanOrEqual(1);
+      expect(t.vitorias + t.empates + t.derrotas).toBe(t.jogos);
+      expect(t.mediaPontos).toBeCloseTo(t.pontosTotal / t.jogos, 1);
+    }
   });
 });

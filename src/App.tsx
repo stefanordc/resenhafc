@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
+  BarChart3,
   BookOpen,
   Calendar,
   Cloud,
@@ -58,6 +59,7 @@ import { PlayerModal } from './components/PlayerModal';
 import { MatchesTab } from './components/MatchesTab';
 import { RoundResultView } from './components/RoundResultView';
 import { HistoryTab } from './components/HistoryTab';
+import { EstatisticasTab } from './components/EstatisticasTab';
 import { HomeTab } from './components/HomeTab';
 import { LigasTab } from './components/LigasTab';
 import { RulesTab } from './components/RulesTab';
@@ -230,8 +232,8 @@ export function App() {
       // TeamBuilderModal gerencia /editar-time/{aba}
       return;
     }
-    if (aba === 'editar' || aba === 'ligas') {
-      // EditorJogadoresTab e LigasTab sincronizam suas próprias sub-rotas
+    if (aba === 'editar' || aba === 'ligas' || aba === 'estatisticas') {
+      // EditorJogadoresTab, LigasTab e EstatisticasTab sincronizam suas próprias sub-rotas
       return;
     }
     const alvo = construirCaminhoAba(aba, {
@@ -1861,6 +1863,7 @@ export function App() {
       ? [{ id: 'resultado' as const, rotulo: 'Resultado', icone: Trophy }]
       : []),
     { id: 'historico', rotulo: 'Histórico', icone: History },
+    { id: 'estatisticas', rotulo: 'Estatísticas', icone: BarChart3 },
     ...(ehAdmin ? [{ id: 'editar' as const, rotulo: 'Editar', icone: PencilLine }] : []),
     { id: 'regras', rotulo: 'Regras', icone: BookOpen },
   ];
@@ -2227,6 +2230,27 @@ export function App() {
                 setAba('resultado');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
+              onIrParaEscalacao={() => {
+                setAba('escalacao');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onAbrirFichaJogador={setFichaJogadorId}
+              onAbrirFichaTecnico={setFichaTecnicoId}
+            />
+          </div>
+        )}
+
+        {aba === 'estatisticas' && (
+          <div>
+            <EstatisticasTab
+              historico={estado.historicoRodadas}
+              rodadasReveladas={estado.rodadasReveladas}
+              clubes={bootstrap.clubes}
+              clubesPorId={clubesPorId}
+              jogadoresPorId={jogadoresPorId}
+              tecnicosPorId={tecnicosPorId}
+              clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+              clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
               onIrParaEscalacao={() => {
                 setAba('escalacao');
                 window.scrollTo({ top: 0, behavior: 'smooth' });

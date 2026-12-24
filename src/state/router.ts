@@ -6,10 +6,12 @@ export type AbaPrincipalId =
   | 'jogos'
   | 'resultado'
   | 'historico'
+  | 'estatisticas'
   | 'editar'
   | 'regras';
 
 export type SubAbaEditorRota = 'disponibilidade' | 'jogador_posicao';
+export type SubAbaEstatisticasRota = 'meu_time' | 'jogadores' | 'tecnicos';
 export type FiltroLigasRota =
   | 'TODAS'
   | 'nacional'
@@ -23,11 +25,24 @@ export interface RotaInterpretada {
   aba: AbaPrincipalId;
   rodada?: number | null;
   subAbaEditor?: SubAbaEditorRota;
+  subAbaEstatisticas?: SubAbaEstatisticasRota;
   filtroLigas?: FiltroLigasRota;
   modalPerfil?: 'conta' | 'time' | null;
   abaTime?: AbaTimeRota;
   modoAuth?: ModoAuthRota;
 }
+
+const SLUG_PARA_SUBABA_ESTAT: Record<string, SubAbaEstatisticasRota> = {
+  'meu-time': 'meu_time',
+  jogadores: 'jogadores',
+  tecnicos: 'tecnicos',
+};
+
+const SUBABA_ESTAT_PARA_SLUG: Record<SubAbaEstatisticasRota, string> = {
+  meu_time: 'meu-time',
+  jogadores: 'jogadores',
+  tecnicos: 'tecnicos',
+};
 
 const SLUG_PARA_FILTRO_LIGAS: Record<string, FiltroLigasRota> = {
   nacional: 'nacional',
@@ -127,6 +142,12 @@ export function parsearRota(pathname: string): RotaInterpretada {
       rodada: rod && rod >= 1 && rod <= 38 ? rod : null,
     };
   }
+  if (seg0 === 'estatisticas') {
+    return {
+      aba: 'estatisticas',
+      subAbaEstatisticas: SLUG_PARA_SUBABA_ESTAT[seg1] ?? 'meu_time',
+    };
+  }
   if (seg0 === 'editar') {
     return {
       aba: 'editar',
@@ -145,6 +166,7 @@ export function construirCaminhoAba(
   opcoes?: {
     rodada?: number | null;
     subAbaEditor?: SubAbaEditorRota;
+    subAbaEstatisticas?: SubAbaEstatisticasRota;
     filtroLigas?: FiltroLigasRota;
   }
 ): string {
@@ -165,6 +187,10 @@ export function construirCaminhoAba(
       return opcoes?.rodada ? `/resultado/rodada-${opcoes.rodada}` : '/resultado';
     case 'historico':
       return opcoes?.rodada ? `/historico/rodada-${opcoes.rodada}` : '/historico';
+    case 'estatisticas': {
+      const slug = SUBABA_ESTAT_PARA_SLUG[opcoes?.subAbaEstatisticas ?? 'meu_time'];
+      return `/estatisticas/${slug}`;
+    }
     case 'editar':
       return opcoes?.subAbaEditor === 'jogador_posicao'
         ? '/editar/jogadores'
