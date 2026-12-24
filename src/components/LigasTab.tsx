@@ -66,6 +66,8 @@ interface LigasTabProps {
   onAbrirFichaJogador: (idJogador: number) => void;
   onAbrirFichaTecnico: (idTecnico: number) => void;
   onNotificar: (texto: string, tipo?: 'ok' | 'erro') => void;
+  versaoNotificacoes?: number;
+  onAtualizarNotificacoes?: () => void;
 }
 
 type FiltroTipoLiga = 'TODAS' | TipoLiga;
@@ -179,6 +181,8 @@ export function LigasTab({
   onAbrirFichaJogador,
   onAbrirFichaTecnico,
   onNotificar,
+  versaoNotificacoes = 0,
+  onAtualizarNotificacoes,
 }: LigasTabProps) {
   const rodadaAtiva = Math.min(Math.max(1, rodadaAtual), APP_CONFIG.season.totalRounds);
 
@@ -222,7 +226,7 @@ export function LigasTab({
   // Modal Criar Liga
   const [modalCriarAberto, setModalCriarAberto] = useState(false);
   const [novoTipo, setNovoTipo] = useState<TipoLigaCriavel>('pontos_corridos');
-  const [novaVisibilidade, setNovaVisibilidade] = useState<VisibilidadeLiga>('publica');
+  const [novaVisibilidade, setNovaVisibilidade] = useState<VisibilidadeLiga | null>(null);
   const [novoNome, setNovoNome] = useState('');
   const [novaRodadaInicio, setNovaRodadaInicio] = useState<number>(rodadaAtiva);
   const [novaDuracao, setNovaDuracao] = useState<number>(Math.min(5, 38 - rodadaAtiva + 1));
@@ -303,7 +307,7 @@ export function LigasTab({
 
   useEffect(() => {
     void carregarLigas();
-  }, [carregarLigas]);
+  }, [carregarLigas, versaoNotificacoes]);
 
   // Mantém os dados do usuário sempre atualizados nas ligas quando pontos/patrimônio mudarem
   const ligasAtualizadas = useMemo(() => mesclarMembroLocal(ligas), [ligas, mesclarMembroLocal]);
@@ -340,7 +344,7 @@ export function LigasTab({
       candidatos.find((t) => podeParticiparDeLiga(ligasAtualizadas, t).permitido) ??
       'pontos_corridos';
     setNovoTipo(primeiroLivre);
-    setNovaVisibilidade('publica');
+    setNovaVisibilidade(null);
     setNovoNome('');
     setNovaRodadaInicio(rodadaAtiva);
     setNovaDuracao(Math.min(5, Math.max(1, APP_CONFIG.season.totalRounds - rodadaAtiva + 1)));
@@ -367,6 +371,10 @@ export function LigasTab({
     e.preventDefault();
     setErroModalCriar(null);
     const nomeLimpo = novoNome.trim();
+    if (!novaVisibilidade) {
+      setErroModalCriar('Escolha obrigatoriamente se a liga será Pública ou Privada.');
+      return;
+    }
     if (nomeLimpo.length < 3) {
       setErroModalCriar('O nome da liga deve ter pelo menos 3 caracteres.');
       return;
@@ -605,6 +613,7 @@ export function LigasTab({
       );
       setLigas(atualizadas);
       salvarLigasLocal(usuario.usuarioId, atualizadas);
+      onAtualizarNotificacoes?.();
       onNotificar(
         acao === 'aceitar'
           ? `${solicitante.nomeTime} foi aceito na liga "${liga.nome}"!`
@@ -1587,19 +1596,37 @@ export function LigasTab({
                 </div>
               </div>
 
-              {/* Visibilidade: Pública ou Privada */}
+              {/* Visibilidade obrigatória: Pública ou Privada */}
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  Privacidade da liga
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                    A liga será pública ou privada? <span className="text-rose-400">*</span>
+                  </label>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-black uppercase ${
+                      novaVisibilidade
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/40'
+                    }`}
+                  >
+                    {novaVisibilidade
+                      ? novaVisibilidade === 'publica'
+                        ? 'Pública'
+                        : 'Privada'
+                      : 'Obrigatório'}
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setNovaVisibilidade('publica')}
+                    onClick={() => {
+                      setNovaVisibilidade('publica');
+                      setErroModalCriar(null);
+                    }}
                     className={`rounded-2xl border p-3 text-left transition-all ${
                       novaVisibilidade === 'publica'
                         ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/50'
-                        : 'border-white/10 bg-black/35 hover:border-white/25'
+                        : 'border-white/15 bg-black/40 hover:border-teal-400/50'
                     }`}
                   >
                     <div className="flex items-center gap-1.5 text-xs font-black text-white">
@@ -1614,11 +1641,14 @@ export function LigasTab({
 
                   <button
                     type="button"
-                    onClick={() => setNovaVisibilidade('privada')}
+                    onClick={() => {
+                      setNovaVisibilidade('privada');
+                      setErroModalCriar(null);
+                    }}
                     className={`rounded-2xl border p-3 text-left transition-all ${
                       novaVisibilidade === 'privada'
                         ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/50'
-                        : 'border-white/10 bg-black/35 hover:border-white/25'
+                        : 'border-white/15 bg-black/40 hover:border-amber-400/50'
                     }`}
                   >
                     <div className="flex items-center gap-1.5 text-xs font-black text-white">

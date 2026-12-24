@@ -1947,7 +1947,7 @@ class CriarLigaBody(BaseModel):
     usuarioId: str = Field(..., min_length=1, max_length=60)
     nome: str = Field(..., min_length=3, max_length=40)
     tipo: str = Field(..., min_length=3, max_length=30)
-    visibilidade: str = Field(default="publica", min_length=6, max_length=12)
+    visibilidade: str = Field(..., min_length=6, max_length=12)
     rodadaInicio: int = Field(default=1, ge=1, le=38)
     duracaoRodadas: int = Field(default=38, ge=1, le=38)
     maxParticipantes: int | None = Field(default=None, ge=4, le=32)
@@ -2253,6 +2253,57 @@ def _contar_ligas_usuario_db(con: duckdb.DuckDBPyConnection, uid: str) -> dict[s
             cont[t] = int(qtd)
             cont["total"] += int(qtd)
     return cont
+
+
+@app.get("/api/ligas/notificacoes")
+def listar_notificacoes_ligas(
+    usuarioId: str = Query(..., min_length=1, max_length=60),
+) -> dict[str, Any]:
+    """Retorna solicitações pendentes nas ligas criadas pelo usuário (para o sino de notificações)."""
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        con = get_con()
+        rows = con.execute(
+            """
+            SELECT
+                s.liga_id,
+                l.nome,
+                l.tipo,
+                s.usuario_id,
+                s.criado_em
+            FROM resenha_fc_liga_solicitacoes s
+            JOIN resenha_fc_ligas l ON l.liga_id = s.liga_id
+            WHERE l.criador_usuario_id = ?
+              AND s.status = 'pendente'
+            ORDER BY s.criado_em DESC
+            """,
+            [uid],
+        ).fetchall()
+
+        solicitante_uids = {str(r[3]) for r in rows}
+        mapa_users = _carregar_mapa_membros_ligas(con, solicitante_uids)
+
+    itens: list[dict[str, Any]] = []
+    for r in rows:
+        sol_uid = str(r[3])
+        base = mapa_users.get(sol_uid)
+        if not base:
+            continue
+        itens.append(
+            {
+                **base,
+                "ligaId": str(r[0]),
+                "nomeLiga": str(r[1]),
+                "tipoLiga": str(r[2]),
+                "solicitadoEm": r[4].isoformat() if r[4] else None,
+            }
+        )
+
+    return {
+        "ok": True,
+        "totalPendentes": len(itens),
+        "solicitacoes": itens,
+    }
 
 
 @app.get("/api/ligas")

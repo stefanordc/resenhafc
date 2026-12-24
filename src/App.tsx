@@ -63,6 +63,11 @@ import type {
   StatusDisponibilidade,
 } from './engine/editorHelpers';
 import { AuthScreen } from './components/AuthScreen';
+import type { NotificacaoSolicitacaoLiga } from './components/NotificationsBell';
+
+const NotificationsBell = lazy(() =>
+  import('./components/NotificationsBell').then((m) => ({ default: m.NotificationsBell }))
+);
 
 // Code-splitting das abas e modais pesados para que a tela de login abra instantaneamente
 const PitchView = lazy(() =>
@@ -230,6 +235,9 @@ export function App() {
   const [fichaTecnicoId, setFichaTecnicoId] = useState<number | null>(null);
   // Pop-up automático exibido na hora em que uma rodada avança
   const [popupResumoRodada, setPopupResumoRodada] = useState<HistoricoRodadaSalvo | null>(null);
+  // Notificações de solicitações pendentes nas ligas criadas pelo usuário
+  const [notificacoesLigas, setNotificacoesLigas] = useState<NotificacaoSolicitacaoLiga[]>([]);
+  const [versaoNotificacoesLigas, setVersaoNotificacoesLigas] = useState(0);
   const sincronizandoRodadaAoVivoRef = useRef(false);
   const estadoRef = useRef<EstadoJogo | null>(null);
   estadoRef.current = estado;
@@ -746,6 +754,47 @@ export function App() {
       }
     };
   }, [estado, bootstrap, usuarioId, calcularAssinaturaEscalacao, persistirNoBanco]);
+
+  const carregarNotificacoesLigas = useCallback(async (uidAlvo: string) => {
+    try {
+      const resp = await fetch(
+        `/api/ligas/notificacoes?usuarioId=${encodeURIComponent(uidAlvo)}`
+      );
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        solicitacoes?: NotificacaoSolicitacaoLiga[];
+      };
+      setNotificacoesLigas(data.solicitacoes ?? []);
+    } catch {
+      // Silencioso
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!usuarioLogado || !usuarioLogado.timeCriado) {
+      setNotificacoesLigas([]);
+      return;
+    }
+    const uid = usuarioLogado.usuarioId;
+    void carregarNotificacoesLigas(uid);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void carregarNotificacoesLigas(uid);
+      }
+    }, 12000);
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void carregarNotificacoesLigas(uid);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [usuarioLogado, carregarNotificacoesLigas]);
 
   // Busca dados de uma rodada APENAS quando já revelada ou no clique de Avançar
   const buscarDadosRodada = useCallback(async (rodada: number): Promise<DadosRodadaRevelada> => {
@@ -2250,49 +2299,51 @@ export function App() {
               })}
           </nav>
 
-          {/* Status rápido da rodada, patrimônio e sincronização com o banco */}
+          {/* Status rápido da rodada, patrimônio, notificações e sincronização (Salvo apenas para admin) */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 tabular-nums">
-            <button
-              type="button"
-              onClick={() => {
-                if (statusBanco === 'offline' || statusBanco === 'erro') {
-                  void handleSalvarAgoraBanco();
-                } else {
-                  setAba('historico');
+            {ehAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (statusBanco === 'offline' || statusBanco === 'erro') {
+                    void handleSalvarAgoraBanco();
+                  } else {
+                    setAba('historico');
+                  }
+                }}
+                title={
+                  statusBanco === 'salvo'
+                    ? 'Seu progresso está salvo'
+                    : statusBanco === 'salvando'
+                      ? 'Salvando alterações...'
+                      : 'Clique para sincronizar seu progresso'
                 }
-              }}
-              title={
-                statusBanco === 'salvo'
-                  ? 'Seu progresso está salvo'
-                  : statusBanco === 'salvando'
-                    ? 'Salvando alterações...'
-                    : 'Clique para sincronizar seu progresso'
-              }
-              className={`inline-flex items-center gap-1 rounded-xl px-2 sm:px-2.5 py-1.5 text-[11px] font-bold ring-1 transition-colors ${
-                statusBanco === 'salvo'
-                  ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/30 hover:bg-emerald-500/25'
-                  : statusBanco === 'salvando' || statusBanco === 'conectando'
-                    ? 'bg-sky-500/15 text-sky-200 ring-sky-400/30'
-                    : 'bg-amber-500/15 text-amber-200 ring-amber-400/35 hover:bg-amber-500/25'
-              }`}
-            >
-              {statusBanco === 'salvando' || statusBanco === 'conectando' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-              ) : statusBanco === 'salvo' ? (
-                <Cloud className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <CloudOff className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="hidden md:inline whitespace-nowrap">
-                {statusBanco === 'salvo'
-                  ? 'Salvo'
-                  : statusBanco === 'salvando'
-                    ? 'Salvando...'
-                    : statusBanco === 'conectando'
-                      ? 'Conectando...'
-                      : 'Offline'}
-              </span>
-            </button>
+                className={`inline-flex items-center gap-1 rounded-xl px-2 sm:px-2.5 py-1.5 text-[11px] font-bold ring-1 transition-colors ${
+                  statusBanco === 'salvo'
+                    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/30 hover:bg-emerald-500/25'
+                    : statusBanco === 'salvando' || statusBanco === 'conectando'
+                      ? 'bg-sky-500/15 text-sky-200 ring-sky-400/30'
+                      : 'bg-amber-500/15 text-amber-200 ring-amber-400/35 hover:bg-amber-500/25'
+                }`}
+              >
+                {statusBanco === 'salvando' || statusBanco === 'conectando' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                ) : statusBanco === 'salvo' ? (
+                  <Cloud className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <CloudOff className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="hidden md:inline whitespace-nowrap">
+                  {statusBanco === 'salvo'
+                    ? 'Salvo'
+                    : statusBanco === 'salvando'
+                      ? 'Salvando...'
+                      : statusBanco === 'conectando'
+                        ? 'Conectando...'
+                        : 'Offline'}
+                </span>
+              </button>
+            )}
 
             <span className="rounded-xl bg-amber-400/15 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-black text-amber-300 ring-1 ring-amber-400/35 whitespace-nowrap">
               {temporadaEncerrada
@@ -2302,6 +2353,21 @@ export function App() {
             <span className="hidden xs:inline-flex rounded-xl bg-emerald-500/15 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-black text-emerald-300 ring-1 ring-emerald-400/30 whitespace-nowrap">
               {formatCurrency(patrimonio, true)}
             </span>
+            <Suspense fallback={<div className="h-9 w-9 rounded-xl bg-white/5" />}>
+              <NotificationsBell
+                usuarioId={usuarioLogado.usuarioId}
+                solicitacoes={notificacoesLigas}
+                onRespondido={(msg, tipo) => {
+                  mostrarToast(msg, tipo);
+                  void carregarNotificacoesLigas(usuarioLogado.usuarioId);
+                  setVersaoNotificacoesLigas((v) => v + 1);
+                }}
+                onIrParaLigas={() => {
+                  setAba('ligas');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            </Suspense>
             <Suspense
               fallback={
                 <div className="h-9 w-9 rounded-full bg-white/10 animate-pulse" />
@@ -2523,6 +2589,8 @@ export function App() {
               onAbrirFichaJogador={setFichaJogadorId}
               onAbrirFichaTecnico={setFichaTecnicoId}
               onNotificar={mostrarToast}
+              versaoNotificacoes={versaoNotificacoesLigas}
+              onAtualizarNotificacoes={() => void carregarNotificacoesLigas(usuarioLogado.usuarioId)}
             />
           </div>
         )}
