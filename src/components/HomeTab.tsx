@@ -209,6 +209,12 @@ function EventosGolAssistencia({
   );
 }
 
+interface HoverAlvo {
+  tipo: 'jogador' | 'tecnico';
+  id: number;
+  rect: { top: number; bottom: number; left: number; width: number };
+}
+
 interface ListaRankingRodadaProps {
   rodada: number;
   titulo: string;
@@ -219,6 +225,8 @@ interface ListaRankingRodadaProps {
   idsUsuarioSet: Set<number>;
   clubesPorId: Map<number, Clube>;
   onAbrirFichaJogador: (idJogador: number) => void;
+  onHoverJogador: (idJogador: number, el: HTMLElement) => void;
+  onSairHover: () => void;
 }
 
 function ListaRankingRodada({
@@ -231,6 +239,8 @@ function ListaRankingRodada({
   idsUsuarioSet,
   clubesPorId,
   onAbrirFichaJogador,
+  onHoverJogador,
+  onSairHover,
 }: ListaRankingRodadaProps) {
   const [limite, setLimite] = useState(PASSO_ROLAGEM);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -304,6 +314,7 @@ function ListaRankingRodada({
       {/* Lista rolável de 20 em 20 */}
       <div
         ref={containerRef}
+        onScroll={onSairHover}
         className="h-[540px] overflow-y-auto pr-1 space-y-1.5"
       >
         {visiveis.map((item, idx) => {
@@ -315,6 +326,8 @@ function ListaRankingRodada({
               key={`${modo}-${item.id}`}
               type="button"
               onClick={() => onAbrirFichaJogador(item.id)}
+              onMouseEnter={(e) => onHoverJogador(item.id, e.currentTarget)}
+              onMouseLeave={onSairHover}
               className={`w-full flex items-center justify-between gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors ${
                 noSeuTime
                   ? 'border-emerald-400/40 bg-emerald-950/35 hover:bg-emerald-950/50'
@@ -445,6 +458,27 @@ export function HomeTab({
   // Ordenações das duas listas inferiores
   const [ordemPontos, setOrdemPontos] = useState<DirecaoOrdenacao>('desc');
   const [ordemValorizacao, setOrdemValorizacao] = useState<DirecaoOrdenacao>('desc');
+
+  // Card flutuante de detalhamento da pontuação ao parar o mouse
+  const [hoverAlvo, setHoverAlvo] = useState<HoverAlvo | null>(null);
+
+  const abrirHover = (tipo: 'jogador' | 'tecnico', id: number, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setHoverAlvo({
+      tipo,
+      id,
+      rect: { top: r.top, bottom: r.bottom, left: r.left, width: r.width },
+    });
+  };
+
+  const fecharHover = () => setHoverAlvo(null);
+
+  useEffect(() => {
+    if (!hoverAlvo) return;
+    const onScroll = () => setHoverAlvo(null);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [hoverAlvo]);
 
   // Métricas do card de topo
   const pontuacaoTotal = useMemo(
@@ -1369,6 +1403,8 @@ export function HomeTab({
                               key={`usr-${pos}-${jog.id}-${idx}`}
                               type="button"
                               onClick={() => onAbrirFichaJogador(jog.id)}
+                              onMouseEnter={(e) => abrirHover('jogador', jog.id, e.currentTarget)}
+                              onMouseLeave={fecharHover}
                               className={`relative flex ${larguraVaga} h-[98px] flex-col items-center justify-center rounded-xl sm:rounded-2xl border p-1.5 sm:p-2 text-center shadow-lg backdrop-blur-xs transition-transform hover:scale-[1.03] ${
                                 estaNaSelecao
                                   ? 'border-amber-400 bg-amber-950/55 ring-2 ring-amber-400/60 shadow-[0_0_18px_rgba(251,191,36,0.3)]'
@@ -1455,6 +1491,10 @@ export function HomeTab({
                 <button
                   type="button"
                   onClick={() => onAbrirFichaTecnico(tecnicoUltimaRodada.id)}
+                  onMouseEnter={(e) =>
+                    abrirHover('tecnico', tecnicoUltimaRodada.id, e.currentTarget)
+                  }
+                  onMouseLeave={fecharHover}
                   className={`min-h-[68px] w-full flex items-center justify-between gap-3 rounded-2xl border p-3 text-left transition-colors ${
                     tecnicoUsuarioNaSelecao
                       ? 'border-amber-400 bg-amber-950/40 ring-2 ring-amber-400/50'
@@ -1630,6 +1670,8 @@ export function HomeTab({
                               key={`sel-${pos}-${jog.id}-${idx}`}
                               type="button"
                               onClick={() => onAbrirFichaJogador(jog.id)}
+                              onMouseEnter={(e) => abrirHover('jogador', jog.id, e.currentTarget)}
+                              onMouseLeave={fecharHover}
                               className={`relative flex ${larguraVaga} h-[98px] flex-col items-center justify-center rounded-xl sm:rounded-2xl border p-1.5 sm:p-2 text-center shadow-lg backdrop-blur-xs transition-transform hover:scale-[1.03] ${
                                 noTimeUsuario
                                   ? 'border-emerald-400 bg-emerald-950/60 ring-2 ring-emerald-400/55'
@@ -1686,6 +1728,10 @@ export function HomeTab({
                 <button
                   type="button"
                   onClick={() => onAbrirFichaTecnico(selecaoRodada.tecnico!.id)}
+                  onMouseEnter={(e) =>
+                    abrirHover('tecnico', selecaoRodada.tecnico!.id, e.currentTarget)
+                  }
+                  onMouseLeave={fecharHover}
                   className={`min-h-[68px] w-full flex items-center justify-between gap-3 rounded-2xl border p-3 text-left transition-colors ${
                     tecnicoUsuarioNaSelecao
                       ? 'border-emerald-400 bg-emerald-950/40 ring-2 ring-emerald-400/45'
@@ -1745,6 +1791,8 @@ export function HomeTab({
               idsUsuarioSet={idsEfetivosUsuarioSet}
               clubesPorId={clubesPorId}
               onAbrirFichaJogador={onAbrirFichaJogador}
+              onHoverJogador={(id, el) => abrirHover('jogador', id, el)}
+              onSairHover={fecharHover}
             />
 
             <ListaRankingRodada
@@ -1759,10 +1807,259 @@ export function HomeTab({
               idsUsuarioSet={idsEfetivosUsuarioSet}
               clubesPorId={clubesPorId}
               onAbrirFichaJogador={onAbrirFichaJogador}
+              onHoverJogador={(id, el) => abrirHover('jogador', id, el)}
+              onSairHover={fecharHover}
             />
           </section>
         </>
       )}
+
+      {/* ================= CARD FLUTUANTE DE DETALHAMENTO AO PASSAR O MOUSE ================= */}
+      {hoverAlvo &&
+        ultimaRodadaHist &&
+        dadosUltimaRodada &&
+        (() => {
+          const larguraCard = 304;
+          const margem = 12;
+          const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+          const left = Math.max(
+            margem,
+            Math.min(
+              hoverAlvo.rect.left + hoverAlvo.rect.width / 2 - larguraCard / 2,
+              viewportW - larguraCard - margem
+            )
+          );
+          const exibirAcima = hoverAlvo.rect.top > 290;
+          const top = exibirAcima ? hoverAlvo.rect.top - 10 : hoverAlvo.rect.bottom + 10;
+
+          if (hoverAlvo.tipo === 'jogador') {
+            const jog = jogadoresPorId.get(hoverAlvo.id);
+            if (!jog) return null;
+            const pont = dadosUltimaRodada.pontuacoesJogadores[jog.id];
+            const stats = dadosUltimaRodada.estatisticasJogadores[jog.id];
+            const clube = clubesPorId.get(
+              stats?.idClube ?? clubesAtuaisJogadores[jog.id] ?? jog.idClubeInicial
+            );
+            const variacao = ultimasVariacoesJogadores[jog.id];
+            const itensOrdenados = [...(pont?.itens ?? [])].sort((a, b) => {
+              const aPos = a.pontosTotal >= 0 ? 0 : 1;
+              const bPos = b.pontosTotal >= 0 ? 0 : 1;
+              if (aPos !== bPos) return aPos - bPos;
+              return Math.abs(b.pontosTotal) - Math.abs(a.pontosTotal);
+            });
+
+            return (
+              <div
+                style={{
+                  left,
+                  top,
+                  width: larguraCard,
+                  transform: exibirAcima ? 'translateY(-100%)' : undefined,
+                }}
+                className="pointer-events-none fixed z-50 rounded-2xl border border-emerald-400/40 bg-[#081512]/97 p-3.5 shadow-[0_18px_42px_rgba(0,0,0,0.75)] backdrop-blur-md space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2.5 border-b border-white/10 pb-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <PersonAvatar nome={jog.nome} urlFoto={jog.urlFoto} clube={clube} size="md" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <PosicaoBadge pos={jog.posicaoDetalhada ?? jog.posicao} />
+                        <span className="truncate text-xs sm:text-sm font-black text-white">
+                          {jog.nome}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-slate-300">
+                        <strong className="text-white">{clube?.nome}</strong> •{' '}
+                        {pont?.jogou ? `${stats?.minutosJogados ?? 0} min` : 'Não jogou'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div
+                      className={`rounded-lg px-2 py-0.5 text-sm font-black ring-1 ${classeCorPontos(
+                        pont?.total ?? 0,
+                        Boolean(pont?.jogou)
+                      )}`}
+                    >
+                      {pont?.jogou
+                        ? pont.total > 0
+                          ? `+${formatarPts(pont.total)}`
+                          : formatarPts(pont.total)
+                        : '0,00'}
+                    </div>
+                    {typeof variacao === 'number' && (
+                      <div
+                        className={`mt-0.5 text-[10px] font-extrabold ${
+                          variacao > 0
+                            ? 'text-emerald-400'
+                            : variacao < 0
+                              ? 'text-rose-400'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {variacao > 0
+                          ? `▲ +${formatarPts(variacao)}`
+                          : variacao < 0
+                            ? `▼ ${formatarPts(variacao)}`
+                            : '0,00'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                    Detalhamento • Rodada {ultimaRodadaHist.rodada}
+                  </div>
+                  {!pont?.jogou ? (
+                    <p className="text-xs text-slate-400">Não entrou em campo nesta rodada.</p>
+                  ) : itensOrdenados.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      Atuou por {stats?.minutosJogados ?? 0} min sem scouts registrados.
+                    </p>
+                  ) : (
+                    <div className="space-y-1 tabular-nums">
+                      {itensOrdenados.map((it) => (
+                        <div
+                          key={it.chave}
+                          className="flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="truncate text-slate-200">
+                            {it.rotulo}{' '}
+                            <span className="font-bold text-slate-400">×{it.quantidade}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 font-black ${
+                              it.pontosTotal >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {it.pontosTotal > 0
+                              ? `+${formatarPts(it.pontosTotal)}`
+                              : formatarPts(it.pontosTotal)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          // Hover em Técnico
+          const tec = tecnicosPorId.get(hoverAlvo.id);
+          if (!tec) return null;
+          const ptTec = dadosUltimaRodada.pontuacoesTecnicos[tec.id];
+          const clubeTec = clubesPorId.get(ptTec?.idClube ?? tec.idClubeInicial);
+
+          return (
+            <div
+              style={{
+                left,
+                top,
+                width: larguraCard,
+                transform: exibirAcima ? 'translateY(-100%)' : undefined,
+              }}
+              className="pointer-events-none fixed z-50 rounded-2xl border border-purple-400/45 bg-[#110B1F]/97 p-3.5 shadow-[0_18px_42px_rgba(0,0,0,0.75)] backdrop-blur-md space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2.5 border-b border-white/10 pb-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <PersonAvatar nome={tec.nome} urlFoto={tec.urlFoto} clube={clubeTec} size="md" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <PosicaoBadge pos="TEC" />
+                      <span className="truncate text-xs sm:text-sm font-black text-white">
+                        {tec.nome}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-purple-200/80">
+                      <strong className="text-white">{clubeTec?.nome}</strong>
+                      {ptTec && ptTec.golsPro !== undefined && ptTec.golsContra !== undefined
+                        ? ` • Placar ${ptTec.golsPro}×${ptTec.golsContra} (${ptTec.resultado})`
+                        : ptTec
+                          ? ` • Resultado: ${ptTec.resultado}`
+                          : ''}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`shrink-0 rounded-lg px-2 py-0.5 text-sm font-black tabular-nums ring-1 ${classeCorPontos(
+                    ptTec?.total ?? 0,
+                    Boolean(ptTec)
+                  )}`}
+                >
+                  {ptTec
+                    ? ptTec.total > 0
+                      ? `+${formatarPts(ptTec.total)}`
+                      : formatarPts(ptTec.total)
+                    : '0,00'}
+                </div>
+              </div>
+
+              {ptTec ? (
+                <div className="space-y-1 text-xs tabular-nums">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-purple-300/75">
+                    Detalhamento • Rodada {ultimaRodadaHist.rodada}
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-200">Média dos titulares</span>
+                    <span className="font-black text-emerald-300">
+                      {ptTec.mediaTitulares > 0
+                        ? `+${formatarPts(ptTec.mediaTitulares)}`
+                        : formatarPts(ptTec.mediaTitulares)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-200">
+                      Bônus de resultado ({ptTec.resultado})
+                    </span>
+                    <span
+                      className={`font-black ${
+                        ptTec.bonus >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      {ptTec.bonus > 0
+                        ? `+${formatarPts(ptTec.bonus)}`
+                        : formatarPts(ptTec.bonus)}
+                    </span>
+                  </div>
+                  {ptTec.golsPro !== undefined && ptTec.golsPro > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-200">
+                        Gols marcados ×{ptTec.golsPro}
+                      </span>
+                      <span className="font-black text-emerald-300">
+                        +{formatarPts(ptTec.golsPro * APP_CONFIG.scoring.tecnicoGolMarcado)}
+                      </span>
+                    </div>
+                  )}
+                  {ptTec.golsContra !== undefined && ptTec.golsContra > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-200">
+                        Gols sofridos ×{ptTec.golsContra}
+                      </span>
+                      <span className="font-black text-rose-300">
+                        {formatarPts(ptTec.golsContra * APP_CONFIG.scoring.tecnicoGolSofrido)}
+                      </span>
+                    </div>
+                  )}
+                  {ptTec.bonusSemSofrerGol !== undefined && ptTec.bonusSemSofrerGol > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-200">Jogo sem sofrer gol (SG)</span>
+                      <span className="font-black text-amber-300">
+                        +{formatarPts(ptTec.bonusSemSofrerGol)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">Não comandou clube nesta rodada.</p>
+              )}
+            </div>
+          );
+        })()}
     </div>
   );
 }
