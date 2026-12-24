@@ -5,6 +5,7 @@ import type {
   FormacaoConfig,
   FormacaoId,
   Posicao,
+  PosicaoDetalhada,
   ResultadoPontosJogador,
   SubstituicaoReserva,
 } from './types';
@@ -14,7 +15,17 @@ export const POSICOES_ORDEM: Posicao[] = ['GOL', 'DEF', 'MEI', 'ATA'];
 export const POSICAO_ROTULO: Record<Posicao, string> = {
   GOL: 'Goleiro',
   DEF: 'Defensor',
-  MEI: 'Meio-campista',
+  MEI: 'Meia',
+  ATA: 'Atacante',
+};
+
+export const POSICAO_DETALHADA_ROTULO: Record<PosicaoDetalhada, string> = {
+  GOL: 'Goleiro',
+  DEF: 'Defensor',
+  LAT: 'Lateral',
+  ZAG: 'Zagueiro',
+  VOL: 'Volante',
+  MEI: 'Meia',
   ATA: 'Atacante',
 };
 

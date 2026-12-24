@@ -20,13 +20,14 @@ export function round4(value: number): number {
 }
 
 /**
- * Calcula a pontuação detalhada de um jogador em uma partida.
- * Regras de não duplicação garantidas:
- * - Gol não soma finalização (entrada já deve vir sem gols nas finalizações).
- * - Trave não soma finalização para fora.
- * - Pênalti defendido vale 10 no total (descontado de defesasTotais).
- * - Defesa difícil substitui defesa simples (descontada das defesas restantes).
- * - Cartão vermelho substitui cartão amarelo (inclusive segundo amarelo).
+ * Calcula a pontuação detalhada e acumulativa de um jogador em uma partida.
+ * Regras aplicadas:
+ * - Todos os eventos positivos e negativos acumulam na pontuação total.
+ * - Gol não soma finalização; bola na trave não soma finalização para fora.
+ * - Pênalti perdido na trave (-4) acumula com finalização na trave (+3), resultando em -1 líquido.
+ * - Pênalti defendido vale +10 no total (descontado de defesasTotais).
+ * - Grande defesa / defesa difícil (+3) substitui defesa simples (+1) dentro de defesasTotais.
+ * - Cartão vermelho (-5) substitui cartão amarelo (-1), inclusive em caso de segundo amarelo.
  */
 export function calcularPontosJogador(
   stats: EstatisticaPartidaJogador
@@ -50,14 +51,16 @@ export function calcularPontosJogador(
   add('trave', 'Finalização na trave', stats.finalizacoesTrave, S.finalizacaoTrave);
   add(
     'finalizacao_gol',
-    'Finalização no gol (defendida)',
+    'Finalização defendida',
     stats.finalizacoesNoGolNaoEntrou,
     S.finalizacaoNoGol
   );
   add('finalizacao_fora', 'Finalização para fora', stats.finalizacoesFora, S.finalizacaoFora);
+  add('falta_sofrida', 'Falta sofrida', stats.faltasSofridas ?? 0, S.faltaSofrida);
+  add('penalti_sofrido', 'Pênalti sofrido', stats.penaltisSofridos ?? 0, S.penaltiSofrido);
   add('desarme', 'Desarme', stats.desarmes, S.desarme);
 
-  // Sem sofrer gol: válido apenas para GOL e DEF, considerando só o tempo em campo
+  // Sem sofrer gol: válido apenas para defensores (GOL e DEF), considerando só o tempo em campo
   if ((stats.posicao === 'GOL' || stats.posicao === 'DEF') && stats.golsSofridos === 0) {
     if (stats.minutosJogados >= 11) {
       add('sem_sofrer_gol', 'Sem sofrer gol (11+ min)', 1, S.semSofrerGol11Mais);
@@ -74,13 +77,27 @@ export function calcularPontosJogador(
     const defesasSimples = Math.max(0, defesasNaoPenalti - defesasDificeis);
 
     add('penalti_defendido', 'Pênalti defendido', penaltisDefendidos, S.penaltiDefendidoTotal);
-    add('defesa_dificil', 'Defesa difícil', defesasDificeis, S.defesaDificil);
-    add('defesa_simples', 'Defesa simples', defesasSimples, S.defesaSimples);
+    add('defesa_dificil', 'Grande defesa', defesasDificeis, S.defesaDificil);
+    add('defesa_simples', 'Defesa', defesasSimples, S.defesaSimples);
     add('gol_sofrido', 'Gol sofrido', stats.golsSofridos, S.golSofridoGoleiro);
   }
 
-  add('penalti_perdido', 'Pênalti perdido', stats.penaltisPerdidos, S.penaltiPerdido);
+  // Pênaltis perdidos detalhados por desfecho (com fallback para campo agregado penaltisPerdidos)
+  const penFora = Math.max(0, stats.penaltisPerdidosFora ?? 0);
+  const penDef = Math.max(0, stats.penaltisPerdidosDefendido ?? 0);
+  const penTrave = Math.max(0, stats.penaltisPerdidosTrave ?? 0);
+  const penDetalhados = penFora + penDef + penTrave;
+  const penRestantes = Math.max(0, (stats.penaltisPerdidos ?? 0) - penDetalhados);
+
+  add('penalti_perdido_fora', 'Pênalti perdido (para fora)', penFora + penRestantes, S.penaltiPerdidoFora);
+  add('penalti_perdido_defendido', 'Pênalti perdido (defendido)', penDef, S.penaltiPerdidoDefendido);
+  add('penalti_perdido_trave', 'Pênalti perdido (na trave)', penTrave, S.penaltiPerdidoTrave);
+
+  add('impedimento', 'Impedimento', stats.impedimentos ?? 0, S.impedimento);
   add('gol_contra', 'Gol contra', stats.golsContra, S.golContra);
+  add('falta_cometida', 'Falta cometida', stats.faltasCometidas ?? 0, S.faltaCometida);
+  add('penalti_cometido', 'Pênalti cometido', stats.penaltisCometidos ?? 0, S.penaltiCometido);
+  add('passe_errado', 'Passe errado', stats.passesErrados ?? 0, S.passeErrado);
 
   // Cartão vermelho substitui o amarelo, inclusive em caso de segundo amarelo
   if (stats.cartoesVermelhos > 0) {

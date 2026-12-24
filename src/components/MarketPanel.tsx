@@ -1,5 +1,16 @@
-import { useMemo, useRef, useState, type UIEvent } from 'react';
-import { ArrowDownUp, Filter, GripVertical, Search, UserCheck, UserPlus, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
+import {
+  ArrowDownUp,
+  Ban,
+  Filter,
+  GripVertical,
+  HeartPulse,
+  Search,
+  UserCheck,
+  UserPlus,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { APP_CONFIG, formatCurrency } from '../config/appConfig';
 import {
   FORMACOES,
@@ -12,9 +23,13 @@ import {
   type ProximoConfronto,
   type TecnicoCatalogo,
 } from '../engine';
+import {
+  normalizarTextoBusca,
+  type RegistroIndisponibilidade,
+} from '../engine/editorHelpers';
 import { ClubBadge, PersonAvatar, PosicaoBadge, VariacaoBadge } from './BrandMark';
 
-export type FiltroPosicaoMercado = 'TODOS' | Posicao | 'TEC';
+export type FiltroPosicaoMercado = 'TODOS' | Posicao | 'LAT' | 'TEC';
 type OrdenacaoMercado = 'preco_desc' | 'preco_asc' | 'meta_asc' | 'media_desc' | 'nome_asc';
 
 interface MarketPanelProps {
@@ -38,6 +53,7 @@ interface MarketPanelProps {
   clubesAtuaisTecnicos: Record<number, number>;
   mediasReveladasJogadores: Record<number, number>;
   mediasReveladasTecnicos: Record<number, number>;
+  indisponiveisPorJogador?: Record<number, RegistroIndisponibilidade>;
   onMudarFiltroPosicao: (f: FiltroPosicaoMercado) => void;
   onMudarModoReserva: (v: boolean) => void;
   onEscalarJogador: (idJogador: number, comoReserva: boolean) => void;
@@ -48,8 +64,6 @@ interface MarketPanelProps {
   onAbrirFichaTecnico: (idTecnico: number) => void;
 }
 
-const ITEM_HEIGHT = 96;
-const VIEWPORT_HEIGHT = 576;
 const OVERSCAN = 5;
 
 interface ItemLista {
@@ -67,7 +81,7 @@ interface ItemLista {
 }
 
 export function MarketPanel({
-  confirmada,
+  confirmada: _confirmada,
   modoReserva,
   filtroPosicao,
   tetoPrecoInicial,
@@ -87,6 +101,7 @@ export function MarketPanel({
   clubesAtuaisTecnicos,
   mediasReveladasJogadores,
   mediasReveladasTecnicos,
+  indisponiveisPorJogador,
   onMudarFiltroPosicao,
   onMudarModoReserva,
   onEscalarJogador,
@@ -104,7 +119,43 @@ export function MarketPanel({
   const [soCabeNoCaixa, setSoCabeNoCaixa] = useState(false);
   const [ordenacao, setOrdenacao] = useState<OrdenacaoMercado>('preco_desc');
   const [scrollTop, setScrollTop] = useState(0);
+  const [listMetrics, setListMetrics] = useState({ width: 420, height: 540, rootFont: 16 });
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Mede altura/largura reais da lista e escala da fonte (do celular 320px até TVs 4K)
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const atualizarMetricas = () => {
+      const rootFont = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+      setListMetrics({
+        width: el.clientWidth || 420,
+        height: el.clientHeight || 540,
+        rootFont,
+      });
+    };
+
+    atualizarMetricas();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(atualizarMetricas);
+      observer.observe(el);
+      window.addEventListener('resize', atualizarMetricas);
+      return () => {
+        observer.disconnect();
+        window.removeEventListener('resize', atualizarMetricas);
+      };
+    }
+
+    window.addEventListener('resize', atualizarMetricas);
+    return () => window.removeEventListener('resize', atualizarMetricas);
+  }, []);
+
+  const itemHeight = useMemo(() => {
+    const scale = listMetrics.rootFont / 16;
+    const base = listMetrics.width < 390 ? 128 : listMetrics.width < 480 ? 120 : 114;
+    return Math.round(base * scale);
+  }, [listMetrics.width, listMetrics.rootFont]);
 
   // Sincroniza quando o usuário clica num slot de reserva com teto específico
   const tetoNumerico = useMemo(() => {
@@ -136,12 +187,17 @@ export function MarketPanel({
   }, [escalacao.titulares, jogadores]);
 
   const itensFiltrados = useMemo<ItemLista[]>(() => {
-    const termo = busca.trim().toLowerCase();
+    const termo = normalizarTextoBusca(busca);
     const lista: ItemLista[] = [];
 
     if (filtroPosicao !== 'TEC') {
       for (const j of jogadores) {
-        if (filtroPosicao !== 'TODOS' && j.posicao !== filtroPosicao) continue;
+        const posDetalhada = j.posicaoDetalhada ?? j.posicao;
+        if (filtroPosicao === 'LAT') {
+          if (posDetalhada !== 'LAT') continue;
+        } else if (filtroPosicao !== 'TODOS' && j.posicao !== filtroPosicao) {
+          continue;
+        }
         const idClube = clubesAtuaisJogadores[j.id] ?? j.idClubeInicial;
         if (filtroClube !== 0 && idClube !== filtroClube) continue;
         const preco = precosJogadores[j.id] ?? j.precoInicial;
@@ -152,8 +208,9 @@ export function MarketPanel({
         const nomeClube = clubesPorId.get(idClube)?.nome ?? '';
         if (
           termo &&
-          !j.nome.toLowerCase().includes(termo) &&
-          !nomeClube.toLowerCase().includes(termo)
+          !normalizarTextoBusca(j.nome).includes(termo) &&
+          !normalizarTextoBusca(j.nomeOriginal ?? '').includes(termo) &&
+          !normalizarTextoBusca(nomeClube).includes(termo)
         ) {
           continue;
         }
@@ -188,8 +245,9 @@ export function MarketPanel({
         const nomeClube = clubesPorId.get(idClube)?.nome ?? '';
         if (
           termo &&
-          !t.nome.toLowerCase().includes(termo) &&
-          !nomeClube.toLowerCase().includes(termo)
+          !normalizarTextoBusca(t.nome).includes(termo) &&
+          !normalizarTextoBusca(t.nomeOriginal ?? '').includes(termo) &&
+          !normalizarTextoBusca(nomeClube).includes(termo)
         ) {
           continue;
         }
@@ -257,15 +315,16 @@ export function MarketPanel({
     setScrollTop(e.currentTarget.scrollTop);
   };
 
-  const totalHeight = itensFiltrados.length * ITEM_HEIGHT;
-  const startIdx = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - OVERSCAN);
-  const visibleCount = Math.ceil(VIEWPORT_HEIGHT / ITEM_HEIGHT) + OVERSCAN * 2;
+  const totalHeight = itensFiltrados.length * itemHeight;
+  const startIdx = Math.max(0, Math.floor(scrollTop / itemHeight) - OVERSCAN);
+  const visibleCount = Math.ceil(listMetrics.height / itemHeight) + OVERSCAN * 2;
   const endIdx = Math.min(itensFiltrados.length, startIdx + visibleCount);
   const itensVisiveis = itensFiltrados.slice(startIdx, endIdx);
 
   const tabsPosicao: Array<{ id: FiltroPosicaoMercado; label: string }> = [
     { id: 'TODOS', label: 'Todos' },
     { id: 'GOL', label: 'GOL' },
+    { id: 'LAT', label: 'LAT' },
     { id: 'DEF', label: 'DEF' },
     { id: 'MEI', label: 'MEI' },
     { id: 'ATA', label: 'ATA' },
@@ -344,7 +403,7 @@ export function MarketPanel({
       </div>
 
       {/* Filtros de posição */}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
         {tabsPosicao.map((tab) => {
           const ativo = filtroPosicao === tab.id;
           return (
@@ -356,7 +415,7 @@ export function MarketPanel({
                 if (containerRef.current) containerRef.current.scrollTop = 0;
                 setScrollTop(0);
               }}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition-colors ${
+              className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors ${
                 ativo
                   ? 'bg-emerald-500 text-slate-950'
                   : 'bg-white/5 text-slate-300 hover:bg-white/15'
@@ -414,23 +473,43 @@ export function MarketPanel({
       </div>
 
       {!modoReserva && (
-        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={soCabeNoCaixa}
-            onChange={(e) => setSoCabeNoCaixa(e.target.checked)}
-            className="h-4 w-4 rounded border-white/20 bg-black/50 accent-emerald-500"
-          />
-          Mostrar apenas quem cabe no saldo atual ({formatCurrency(caixa, true)})
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSoCabeNoCaixa((v) => !v);
+              if (containerRef.current) containerRef.current.scrollTop = 0;
+              setScrollTop(0);
+            }}
+            aria-pressed={soCabeNoCaixa}
+            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-extrabold transition-all ${
+              soCabeNoCaixa
+                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200 shadow-sm'
+                : 'border-white/15 bg-black/40 text-slate-200 hover:border-emerald-400/40 hover:text-white'
+            }`}
+          >
+            <Wallet
+              className={`h-3.5 w-3.5 shrink-0 ${
+                soCabeNoCaixa ? 'text-emerald-300' : 'text-amber-300'
+              }`}
+            />
+            <span>Apenas no meu orçamento ({formatCurrency(caixa, true)})</span>
+            <span
+              className={`ml-1 inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
+                soCabeNoCaixa ? 'bg-emerald-400 justify-end' : 'bg-slate-700 justify-start'
+              }`}
+            >
+              <span className="h-3 w-3 rounded-full bg-slate-950" />
+            </span>
+          </button>
+        </div>
       )}
 
       {/* Lista virtualizada */}
       <div
         ref={containerRef}
         onScroll={handleScroll}
-        style={{ height: VIEWPORT_HEIGHT }}
-        className="relative overflow-y-auto rounded-xl border border-white/10 bg-black/30"
+        className="relative h-[58dvh] min-h-[340px] max-h-[700px] lg:h-[calc(100dvh-23rem)] lg:min-h-[430px] lg:max-h-[820px] 3xl:h-[calc(100dvh-21rem)] 3xl:max-h-[1120px] overflow-y-auto rounded-xl border border-white/10 bg-black/30"
       >
         {itensFiltrados.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center text-sm text-slate-400">
@@ -446,6 +525,14 @@ export function MarketPanel({
               const ehReserva = item.tipo === 'jogador' && reservasSet.has(item.id);
               const ehTecAtual = item.tipo === 'tecnico' && escalacao.idTecnico === item.id;
               const jaNoTime = ehTitular || ehReserva || ehTecAtual;
+              const indisp =
+                item.tipo === 'jogador' ? indisponiveisPorJogador?.[item.id] : undefined;
+              const foraDoOrcamento =
+                !jaNoTime &&
+                !indisp &&
+                (!modoReserva
+                  ? item.preco > caixa + 0.001
+                  : tetoPrecoInicial !== undefined && item.preco > tetoPrecoInicial + 0.001);
 
               const vagasCheias =
                 item.tipo === 'jogador' &&
@@ -457,30 +544,37 @@ export function MarketPanel({
               return (
                 <div
                   key={`${item.tipo}-${item.id}`}
-                  draggable={!confirmada && !jaNoTime}
+                  draggable={!jaNoTime && !indisp && !foraDoOrcamento}
                   onDragStart={(e) => {
+                    if (indisp || foraDoOrcamento) return;
                     e.dataTransfer.setData('text/resenha-tipo', item.tipo);
                     e.dataTransfer.setData('text/resenha-id', String(item.id));
                     e.dataTransfer.effectAllowed = 'copy';
                   }}
                   style={{
                     position: 'absolute',
-                    top: absoluteIndex * ITEM_HEIGHT,
+                    top: absoluteIndex * itemHeight,
                     left: 0,
                     right: 0,
-                    height: ITEM_HEIGHT,
+                    height: itemHeight,
                   }}
-                  className="px-2 py-1"
+                  className="px-1.5 sm:px-2 py-1"
                 >
                   <div
-                    className={`flex h-full items-center justify-between gap-2 rounded-xl border px-2.5 transition-colors ${
-                      jaNoTime
-                        ? 'border-emerald-500/40 bg-emerald-950/50'
-                        : 'border-white/5 bg-slate-900/90 hover:border-white/20'
+                    className={`flex h-full items-center justify-between gap-1.5 sm:gap-2 rounded-xl border px-2 sm:px-2.5 transition-all ${
+                      indisp
+                        ? indisp.status === 'suspenso'
+                          ? 'border-amber-400/35 bg-amber-950/20 opacity-85'
+                          : 'border-rose-500/35 bg-rose-950/20 opacity-85'
+                        : foraDoOrcamento
+                          ? 'border-white/5 bg-slate-900/50 grayscale opacity-55'
+                          : jaNoTime
+                            ? 'border-emerald-500/40 bg-emerald-950/50'
+                            : 'border-white/5 bg-slate-900/90 hover:border-white/20'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {!confirmada && !jaNoTime && (
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+                      {!jaNoTime && !indisp && !foraDoOrcamento && (
                         <GripVertical className="hidden lg:block h-4 w-4 shrink-0 text-slate-600 cursor-grab" />
                       )}
                       <button
@@ -490,7 +584,7 @@ export function MarketPanel({
                             ? onAbrirFichaJogador(item.id)
                             : onAbrirFichaTecnico(item.id)
                         }
-                        className="flex items-center gap-2.5 min-w-0 text-left group"
+                        className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 text-left group rounded-lg"
                       >
                         <PersonAvatar
                           nome={item.nome}
@@ -498,41 +592,60 @@ export function MarketPanel({
                           clube={clube}
                           size="md"
                         />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <PosicaoBadge pos={item.posicaoExibida} />
-                            <span className="truncate text-sm font-bold text-white group-hover:text-emerald-300 transition-colors">
+                            <span className="truncate text-xs xs:text-sm font-bold text-white group-hover:text-emerald-300 transition-colors">
                               {item.nome}
                             </span>
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-300">
-                            <span className="font-semibold">{clube?.nome}</span>
-                            {confronto && (
+                            {indisp && (
                               <span
-                                title={`Próximo jogo (Rodada ${confronto.rodada}): ${confronto.mando === 'C' ? 'Em casa contra' : 'Fora contra'} ${confronto.adversario.nome}`}
-                                className="inline-flex items-center gap-1 rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 ring-1 ring-white/10"
+                                className={`inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[9px] font-black uppercase ${
+                                  indisp.status === 'suspenso'
+                                    ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/40'
+                                    : 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/40'
+                                }`}
                               >
-                                <span className="text-slate-400">
-                                  {confronto.mando === 'C' ? 'vs' : '@'}
-                                </span>
-                                <ClubBadge clube={confronto.adversario} size="xs" />
-                                <span className="truncate max-w-[90px]">
-                                  {confronto.adversario.nome}
-                                </span>
-                                <span className="text-[9px] text-emerald-300">
-                                  ({confronto.mando})
-                                </span>
+                                {indisp.status === 'suspenso' ? (
+                                  <Ban className="h-2.5 w-2.5" />
+                                ) : (
+                                  <HeartPulse className="h-2.5 w-2.5" />
+                                )}
+                                {indisp.status === 'suspenso' ? 'Suspenso' : 'Lesionado'}
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-400 tabular-nums">
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-400">
+                            <span>Clube:</span>
+                            <ClubBadge clube={clube} size="xs" />
+                            <span className="truncate font-bold text-white">
+                              {clube?.nome}
+                            </span>
+                          </div>
+                          {confronto && (
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] sm:text-[11px] text-slate-400">
+                              <span className="truncate">
+                                Adversário:{' '}
+                                <strong className="font-bold text-amber-200">
+                                  {confronto.adversario.nome}
+                                </strong>
+                              </span>
+                              <span className="shrink-0">
+                                Local:{' '}
+                                <strong className="font-bold text-emerald-300">
+                                  {confronto.mando === 'C' ? 'Casa' : 'Fora'}
+                                </strong>
+                              </span>
+                            </div>
+                          )}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] sm:text-[11px] text-slate-400 tabular-nums">
                             <span className="text-emerald-300/90 font-semibold">
-                              Meta {item.meta.toFixed(2).replace('.', ',')} pts
+                              Meta {item.meta.toFixed(2).replace('.', ',')}
                             </span>
                             {item.mediaExibida > 0 && (
                               <>
                                 <span>•</span>
-                                <span>Média {item.mediaExibida.toFixed(2).replace('.', ',')}</span>
+                                <span>Méd {item.mediaExibida.toFixed(2).replace('.', ',')}</span>
                               </>
                             )}
                           </div>
@@ -540,49 +653,77 @@ export function MarketPanel({
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       <div className="text-right tabular-nums">
-                        <div className="text-sm font-black text-amber-300">
+                        <div
+                          className={`text-xs xs:text-sm font-black ${
+                            foraDoOrcamento ? 'text-slate-400' : 'text-amber-300'
+                          }`}
+                        >
                           {item.preco.toFixed(2).replace('.', ',')}
                         </div>
                         <VariacaoBadge valor={item.variacao} />
                       </div>
 
-                      {!confirmada && (
-                        <div>
-                          {jaNoTime ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                item.tipo === 'jogador'
-                                  ? onRemoverJogador(item.id)
-                                  : onRemoverTecnico()
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg bg-rose-500/20 px-2.5 py-2 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
-                            >
-                              <UserCheck className="h-3.5 w-3.5" />
-                              <span className="hidden sm:inline">Vender</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={vagasCheias}
-                              onClick={() =>
-                                item.tipo === 'jogador'
-                                  ? onEscalarJogador(item.id, modoReserva)
-                                  : onEscalarTecnico(item.id)
-                              }
-                              title={vagasCheias ? 'Vagas da posição preenchidas' : 'Escalar'}
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-2 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 transition-transform active:scale-95"
-                            >
-                              <UserPlus className="h-3.5 w-3.5" />
-                              <span className="hidden sm:inline">
-                                {modoReserva ? 'Banco' : 'Escalar'}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <div>
+                        {jaNoTime ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              item.tipo === 'jogador'
+                                ? onRemoverJogador(item.id)
+                                : onRemoverTecnico()
+                            }
+                            aria-label={`Vender ${item.nome}`}
+                            className="inline-flex items-center justify-center gap-1 min-h-[38px] min-w-[38px] rounded-lg bg-rose-500/20 px-2.5 py-2 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
+                          >
+                            <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                            <span className="hidden sm:inline">Vender</span>
+                          </button>
+                        ) : indisp ? (
+                          <span
+                            title={`Indisponível para a próxima rodada (${indisp.status === 'suspenso' ? 'Suspenso' : 'Lesionado'})`}
+                            className={`inline-flex items-center justify-center gap-1 min-h-[38px] rounded-lg px-2.5 py-2 text-[11px] font-black select-none ${
+                              indisp.status === 'suspenso'
+                                ? 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/35'
+                                : 'bg-rose-500/15 text-rose-200 ring-1 ring-rose-400/35'
+                            }`}
+                          >
+                            {indisp.status === 'suspenso' ? (
+                              <Ban className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <HeartPulse className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span className="hidden sm:inline">
+                              {indisp.status === 'suspenso' ? 'Suspenso' : 'Lesionado'}
+                            </span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={vagasCheias || foraDoOrcamento}
+                            onClick={() =>
+                              item.tipo === 'jogador'
+                                ? onEscalarJogador(item.id, modoReserva)
+                                : onEscalarTecnico(item.id)
+                            }
+                            aria-label={`Escalar ${item.nome}`}
+                            title={
+                              foraDoOrcamento
+                                ? `Fora do orçamento (faltam ${formatCurrency(Math.max(0, item.preco - caixa), true)})`
+                                : vagasCheias
+                                  ? 'Vagas da posição preenchidas'
+                                  : 'Escalar'
+                            }
+                            className="inline-flex items-center justify-center gap-1 min-h-[38px] min-w-[38px] rounded-lg bg-emerald-500 px-2.5 py-2 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed transition-transform active:scale-95"
+                          >
+                            <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                            <span className="hidden sm:inline">
+                              {modoReserva ? 'Banco' : 'Escalar'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

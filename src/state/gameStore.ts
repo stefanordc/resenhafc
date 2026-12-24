@@ -324,18 +324,36 @@ export function processarRodadaRevelada(
     }
   }
 
-  const escalacaoProxima: Escalacao = {
-    ...estado.escalacaoAtual,
-    reservas: reservasAjustadas,
-  };
+  const proximaRodada = dadosRodada.rodada + 1;
+  let proximoIdTecnico = estado.escalacaoAtual.idTecnico;
+  if (proximoIdTecnico !== null && proximaRodada <= APP_CONFIG.season.totalRounds) {
+    const tecObj = bootstrap.tecnicos.find((t) => t.id === proximoIdTecnico);
+    if (
+      tecObj?.rodadasAtivas &&
+      tecObj.rodadasAtivas.length > 0 &&
+      !tecObj.rodadasAtivas.includes(proximaRodada)
+    ) {
+      // Técnico deixou o clube na próxima rodada -> remove automaticamente devolvendo o valor ao caixa
+      proximoIdTecnico = null;
+    }
+  }
 
-  // Patrimônio depois = caixa (inalterado pela rodada) + novos preços atuais dos titulares + técnico
+  // Patrimônio depois = caixa (inalterado pela rodada) + novos preços atuais dos titulares + técnico da rodada concluída
   const patrimonioDepois = calcularPatrimonio(
     estado.caixa,
-    escalacaoProxima,
+    {
+      ...estado.escalacaoAtual,
+      reservas: reservasAjustadas,
+    },
     novosPrecosJog,
     novosPrecosTec
   );
+
+  const escalacaoProxima: Escalacao = {
+    ...estado.escalacaoAtual,
+    reservas: reservasAjustadas,
+    idTecnico: proximoIdTecnico,
+  };
 
   // Garante consistência: caixa + custoAtual === patrimonioDepois
   const custoNovo = calcularCustoEscalacao(escalacaoProxima, novosPrecosJog, novosPrecosTec);

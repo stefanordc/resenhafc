@@ -1,8 +1,9 @@
+import { useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { BarChart3, TrendingUp, X } from 'lucide-react';
 import { formatCurrency } from '../config/appConfig';
 import {
-  POSICAO_ROTULO,
+  POSICAO_DETALHADA_ROTULO,
   calcularMetaValorizacao,
   type Clube,
   type DadosRodadaRevelada,
@@ -28,7 +29,7 @@ const ORIGEM_ROTULO: Record<string, string> = {
   serie_b_2025: 'Série B 2025 (com fator de conversão)',
   anterior_a: 'Temporada anterior da Série A',
   anterior_b: 'Temporada anterior da Série B (com fator)',
-  sem_historico: 'Sem histórico no banco (p = 0,35)',
+  sem_historico: 'Sem histórico anterior',
 };
 
 export function PlayerModal({
@@ -42,6 +43,16 @@ export function PlayerModal({
   onClose,
 }: PlayerModalProps) {
   const entidade = jogador ?? tecnico;
+
+  // Permite fechar o modal com a tecla Escape / botão Voltar no teclado ou controle de TV
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   if (!entidade) return null;
 
   const meta = calcularMetaValorizacao(precoAtual, kValorizacao);
@@ -90,26 +101,28 @@ export function PlayerModal({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 20, scale: 0.97 }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-emerald-500/25 bg-slate-900 p-5 shadow-2xl space-y-5"
+        className="w-full max-w-2xl 3xl:max-w-3xl max-h-[92dvh] sm:max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-emerald-500/25 bg-slate-900 p-4 sm:p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-5 shadow-2xl space-y-4 sm:space-y-5"
       >
         {/* Cabeçalho */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3.5">
+        <div className="flex items-start justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
             <PersonAvatar
               nome={entidade.nome}
               urlFoto={entidade.urlFoto}
               clube={clube}
               size="xl"
             />
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <PosicaoBadge pos={jogador ? (jogador.posicaoDetalhada ?? jogador.posicao) : 'TEC'} />
                 <ClubBadge clube={clube} size="xs" />
-                <span className="text-xs font-semibold text-slate-300">
-                  {jogador ? POSICAO_ROTULO[jogador.posicao] : 'Técnico'} • {clube?.nome}
+                <span className="truncate text-xs font-semibold text-slate-300">
+                  {jogador ? POSICAO_DETALHADA_ROTULO[jogador.posicaoDetalhada ?? jogador.posicao] : 'Técnico'} • {clube?.nome}
                 </span>
               </div>
-              <h2 className="mt-0.5 text-xl font-black text-white">{entidade.nome}</h2>
+              <h2 className="mt-0.5 truncate text-lg sm:text-xl font-black text-white">
+                {entidade.nome}
+              </h2>
             </div>
           </div>
 
@@ -117,7 +130,7 @@ export function PlayerModal({
             type="button"
             onClick={onClose}
             aria-label="Fechar ficha"
-            className="rounded-xl bg-white/10 p-2 text-slate-300 hover:bg-white/20 hover:text-white"
+            className="shrink-0 rounded-xl bg-white/10 p-2 text-slate-300 hover:bg-white/20 hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
@@ -265,11 +278,11 @@ export function PlayerModal({
 
           {entidade.historico.length === 0 ? (
             <div className="rounded-xl border border-dashed border-white/10 bg-black/25 p-4 text-xs text-slate-400">
-              Sem histórico anterior no banco de dados.
+              Sem histórico em temporadas anteriores.
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-white/10">
-              <table className="w-full text-left text-xs tabular-nums">
+              <table className="w-full min-w-[420px] text-left text-xs tabular-nums">
                 <thead className="bg-white/5 text-slate-400">
                   <tr>
                     <th className="px-3 py-2">Ano</th>

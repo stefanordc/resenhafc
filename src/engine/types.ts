@@ -1,5 +1,5 @@
 export type Posicao = 'GOL' | 'DEF' | 'MEI' | 'ATA';
-export type PosicaoDetalhada = 'GOL' | 'DEF' | 'LAT' | 'ZAG' | 'MEI' | 'ATA';
+export type PosicaoDetalhada = 'GOL' | 'DEF' | 'LAT' | 'ZAG' | 'VOL' | 'MEI' | 'ATA';
 
 export type FormacaoId =
   | '3-4-3'
@@ -39,15 +39,24 @@ export interface EstatisticaPartidaJogador {
   finalizacoesTrave: number;
   finalizacoesNoGolNaoEntrou: number;
   finalizacoesFora: number;
+  faltasSofridas?: number;
+  penaltisSofridos?: number;
   desarmes: number;
   golsSofridos: number;
   defesasTotais: number;
   defesasDificeis: number;
   penaltisDefendidos: number;
   penaltisPerdidos: number;
+  penaltisPerdidosFora?: number;
+  penaltisPerdidosDefendido?: number;
+  penaltisPerdidosTrave?: number;
+  impedimentos?: number;
   golsContra: number;
   cartoesAmarelos: number;
   cartoesVermelhos: number;
+  faltasCometidas?: number;
+  penaltisCometidos?: number;
+  passesErrados?: number;
 }
 
 export interface ItemPontuacao {
@@ -148,6 +157,8 @@ export interface JogadorCatalogo {
   posicaoOriginal?: Posicao;
   posicaoDetalhada?: PosicaoDetalhada;
   idClubeInicial: number;
+  /** Todos os clubes pelos quais o jogador entrou em campo em 2026 (usado apenas na aba Editar Jogadores) */
+  clubesTemporada?: number[];
   urlFoto: string | null;
   precoInicial: number;
   origemPreco: HistoricoBasePreco;
@@ -157,7 +168,12 @@ export interface JogadorCatalogo {
 export interface TecnicoCatalogo {
   id: number;
   nome: string;
+  nomeOriginal?: string;
   idClubeInicial: number;
+  /** Todos os clubes comandados pelo técnico em 2026 (usado na aba Editar) */
+  clubesTemporada?: number[];
+  /** Rodadas de 2026 em que o técnico comandou um clube (disponibilidade no Mercado) */
+  rodadasAtivas?: number[];
   urlFoto: string | null;
   precoInicial: number;
   origemPreco: HistoricoBasePreco;

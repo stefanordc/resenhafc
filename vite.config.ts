@@ -15,6 +15,9 @@ function injectAppTitlePlugin() {
 export default defineConfig({
   plugins: [react(), tailwindcss(), injectAppTitlePlugin()],
   server: {
+    watch: {
+      ignored: ['**/public/data/**', /public[\\/]data[\\/]/],
+    },
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8001',

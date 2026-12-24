@@ -10,28 +10,45 @@ export function RulesTab({ fatorSerieB, kValorizacao }: RulesTabProps) {
   const S = APP_CONFIG.scoring;
   const P = APP_CONFIG.pricing;
 
+  const fmtPts = (valor: number, casasMin = 0): string => {
+    const abs = Math.abs(valor);
+    const texto =
+      casasMin > 0
+        ? abs.toFixed(casasMin).replace('.', ',')
+        : String(abs).replace('.', ',');
+    return valor > 0 ? `+${texto}` : `-${texto}`;
+  };
+
   const tabelaPontos: Array<[string, string, string]> = [
-    ['Gol', 'Todos', `+${S.gol}`],
-    ['Assistência', 'Todos', `+${S.assistencia}`],
-    ['Finalização na trave', 'Todos', `+${S.finalizacaoTrave}`],
-    ['Finalização no gol que não entrou', 'Todos', `+${S.finalizacaoNoGol}`],
-    ['Finalização para fora', 'Todos', `+${S.finalizacaoFora}`],
-    ['Desarme', 'Todos', `+${S.desarme}`],
-    ['Sem sofrer gol (11+ minutos em campo)', 'GOL, DEF', `+${S.semSofrerGol11Mais}`],
-    ['Sem sofrer gol (1 a 10 minutos em campo)', 'GOL, DEF', `+${S.semSofrerGol1a10}`],
-    ['Defesa simples', 'GOL', `+${S.defesaSimples}`],
-    ['Defesa difícil', 'GOL', `+${S.defesaDificil}`],
-    ['Pênalti defendido (total)', 'GOL', `+${S.penaltiDefendidoTotal}`],
-    ['Gol sofrido', 'GOL', `${S.golSofridoGoleiro}`],
-    ['Pênalti perdido', 'Todos', `${S.penaltiPerdido}`],
-    ['Gol contra', 'Todos', `${S.golContra}`],
-    ['Cartão amarelo*', 'Todos', `${S.cartaoAmarelo}`],
-    ['Cartão vermelho* (substitui amarelo)', 'Todos', `${S.cartaoVermelho}`],
+    ['Gol', 'Todos', fmtPts(S.gol)],
+    ['Assistência', 'Todos', fmtPts(S.assistencia)],
+    ['Finalização na trave', 'Todos', fmtPts(S.finalizacaoTrave)],
+    ['Finalização defendida', 'Todos', fmtPts(S.finalizacaoNoGol)],
+    ['Finalização para fora', 'Todos', fmtPts(S.finalizacaoFora)],
+    ['Falta sofrida', 'Todos', fmtPts(S.faltaSofrida)],
+    ['Pênalti sofrido', 'Todos', fmtPts(S.penaltiSofrido)],
+    ['Desarme realizado', 'Todos', fmtPts(S.desarme)],
+    ['Jogo sem sofrer gols (11+ min em campo)', 'GOL, DEF', fmtPts(S.semSofrerGol11Mais)],
+    ['Jogo sem sofrer gols (1 a 10 min em campo)', 'GOL, DEF', fmtPts(S.semSofrerGol1a10)],
+    ['Defesa', 'GOL', fmtPts(S.defesaSimples)],
+    ['Grande defesa (defesa difícil)', 'GOL', fmtPts(S.defesaDificil)],
+    ['Pênalti defendido (total)', 'GOL', fmtPts(S.penaltiDefendidoTotal)],
+    ['Gol sofrido', 'GOL', fmtPts(S.golSofridoGoleiro)],
+    ['Impedimento', 'Todos', fmtPts(S.impedimento, 2)],
+    ['Passe errado', 'Todos', fmtPts(S.passeErrado, 2)],
+    ['Falta cometida', 'Todos', fmtPts(S.faltaCometida)],
+    ['Cartão amarelo*', 'Todos', fmtPts(S.cartaoAmarelo)],
+    ['Pênalti cometido', 'Todos', fmtPts(S.penaltiCometido)],
+    ['Gol contra', 'Todos', fmtPts(S.golContra)],
+    ['Pênalti perdido com defesa do goleiro', 'Todos', fmtPts(S.penaltiPerdidoDefendido)],
+    ['Pênalti perdido na trave (soma com trave = -1 líquido)', 'Todos', fmtPts(S.penaltiPerdidoTrave)],
+    ['Pênalti perdido para fora', 'Todos', fmtPts(S.penaltiPerdidoFora)],
+    ['Cartão vermelho* (substitui amarelo)', 'Todos', fmtPts(S.cartaoVermelho)],
   ];
 
   return (
-    <div className="space-y-4 max-w-4xl mx-auto">
-      <div className="rounded-2xl border border-emerald-500/25 bg-slate-900/85 p-5 space-y-2">
+    <div className="space-y-4 max-w-5xl 3xl:max-w-6xl mx-auto">
+      <div className="rounded-2xl border border-emerald-500/25 bg-slate-900/85 p-4 sm:p-5 space-y-2">
         <h2 className="text-lg font-black text-white flex items-center gap-2">
           <BookOpen className="h-5 w-5 text-emerald-400" />
           Como funciona o {APP_CONFIG.name}
@@ -89,10 +106,10 @@ export function RulesTab({ fatorSerieB, kValorizacao }: RulesTabProps) {
       <div className="rounded-2xl border border-white/10 bg-slate-900/85 p-4 space-y-3">
         <h3 className="text-base font-black text-white">3. Tabela de pontuação</h3>
         <p className="text-xs text-slate-400">
-          Nunca contamos o mesmo lance duas vezes: gol não soma finalização; bola na trave não soma finalização para fora; defesa difícil substitui defesa simples; pênalti defendido vale 10 no total; cartão vermelho substitui o amarelo.
+          Todos os scouts são acumulativos (lances positivos e negativos se somam na pontuação final). Pênalti perdido na trave (-4) soma com Finalização na trave (+3), resultando em -1 ponto líquido. Gol não soma finalização; grande defesa substitui defesa simples; pênalti defendido vale +10 no total; cartão vermelho substitui o amarelo.
         </p>
         <div className="overflow-x-auto rounded-xl border border-white/10">
-          <table className="w-full text-left text-xs sm:text-sm">
+          <table className="w-full min-w-[340px] text-left text-xs sm:text-sm">
             <thead className="bg-white/5 text-slate-400">
               <tr>
                 <th className="px-3 py-2">Estatística</th>
@@ -126,7 +143,7 @@ export function RulesTab({ fatorSerieB, kValorizacao }: RulesTabProps) {
           Pontos = <strong>média dos titulares do clube na partida + bônus</strong>. Parte de cima é do 1º ao 10º; parte de baixo é do 11º ao 20º. Nas rodadas 1 a 5 vale a tabela final de 2025 (com os 4 promovidos na parte de baixo).
         </p>
         <div className="overflow-x-auto rounded-xl border border-white/10">
-          <table className="w-full text-left text-xs sm:text-sm tabular-nums">
+          <table className="w-full min-w-[380px] text-left text-xs sm:text-sm tabular-nums">
             <thead className="bg-white/5 text-slate-400">
               <tr>
                 <th className="px-3 py-2">Confronto</th>
@@ -159,17 +176,17 @@ export function RulesTab({ fatorSerieB, kValorizacao }: RulesTabProps) {
         </div>
       </div>
 
-      {/* Nota transparente sobre dados do banco */}
+      {/* Notas gerais das regras */}
       <div className="rounded-2xl border border-amber-400/25 bg-amber-500/10 p-4 text-xs text-amber-100/90 space-y-1.5">
         <div className="font-black text-amber-300 flex items-center gap-1.5">
           <Info className="h-4 w-4" />
-          Notas sobre os dados reais desta temporada
+          Notas sobre a pontuação desta temporada
         </div>
         <p>
-          • <strong>Defensores (DEF):</strong> o banco de dados agrupa laterais e zagueiros como Defensor, por isso as 7 formações unem LAT + ZAG em DEF.
+          • <strong>Defensores (DEF):</strong> laterais e zagueiros compõem o setor defensivo, por isso as 7 formações unem LAT + ZAG em DEF.
         </p>
         <p>
-          • <strong>*Cartões individuais:</strong> o banco registra apenas cartões totais por clube (não por jogador), portanto amarelos e vermelhos não descontam pontos nesta versão.
+          • <strong>*Cartões individuais:</strong> cartões amarelos e vermelhos não descontam pontos nesta temporada.
         </p>
         <p>
           • <strong>Sem sofrer gol:</strong> calculado exatamente pelos gols sofridos enquanto o jogador esteve em campo.

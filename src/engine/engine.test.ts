@@ -3,8 +3,36 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_CONFIG } from '../config/appConfig';
 import {
+  distribuirDefensoresNosSlots,
+  normalizarTextoBusca,
+  ordenarOpcoesPorSugestao,
+  sugerirOrdemPosicoesEmMassa,
+  sugerirPosicaoEmMassa,
+} from '../engine/editorHelpers';
+import {
+  construirCaminhoAba,
+  construirCaminhoAuth,
+  construirCaminhoTime,
+  parsearRota,
+} from '../state/router';
+import { criarEstadoInicial, processarRodadaRevelada } from '../state/gameStore';
+import {
+  ADMIN_EMAIL,
+  CLUBES_CORACAO_EXTRAS,
+  formatarDataNascimento,
+  formatarWhatsApp,
+  listarClubesCoracao,
+  sugerirSiglaTime,
+  usuarioEhAdmin,
+  validarDataNascimento,
+  validarEmail,
+  validarRegraSenha,
+  validarWhatsApp,
+} from '../state/authStore';
+import {
   calcularBonusTecnico,
   calcularClassificacao,
+  calcularClassificacaoLiga,
   calcularFatorSerieB,
   calcularKCalibrado,
   calcularMetaValorizacao,
@@ -13,15 +41,29 @@ import {
   calcularPontosJogador,
   calcularPontosTecnico,
   calcularPrecosIniciais,
+  calcularSelecaoDaRodada,
+  contarLigasPorModalidade,
+  encontrarCraqueDaRodada,
+  encontrarMaiorPontuadorTime,
   gerarAnalisePosRodada,
+  gerarChaveMataMata,
+  listarJogadoresEmCampoNaRodada,
   mapearProximosConfrontos,
   obterMetadeClubesParaRodada,
+  ordenarRankingJogadores,
+  podeParticiparDeLiga,
   resolverSubstituicoesEResultadoTime,
   validarEscalacao,
+  verificarAlertasProximaEscalacao,
+  type BootstrapDados,
   type ClassificacaoLinha,
+  type DadosRodadaRevelada,
   type EntidadeMercadoResumo,
   type Escalacao,
   type EstatisticaPartidaJogador,
+  type JogadorCatalogo,
+  type LigaItem,
+  type MembroLiga,
   type Posicao,
 } from './index';
 
@@ -54,27 +96,79 @@ function baseStats(
 }
 
 describe('Pontuação de jogadores', () => {
-  it('soma gols, assistências, finalizações sem sobreposição e desarmes', () => {
+  it('soma acumulativamente gols, assistências, finalizações, faltas, pênaltis e desarmes', () => {
     const res = calcularPontosJogador(
       baseStats({
         posicao: 'ATA',
         gols: 2, // +20
         assistencias: 1, // +5
         finalizacoesTrave: 1, // +3
-        finalizacoesNoGolNaoEntrou: 2, // +4
-        finalizacoesFora: 3, // +3
-        desarmes: 2, // +4
+        finalizacoesNoGolNaoEntrou: 2, // +2 (1 cada)
+        finalizacoesFora: 3, // +1.5 (0.5 cada)
+        faltasSofridas: 2, // +1 (0.5 cada)
+        penaltisSofridos: 1, // +1
+        desarmes: 2, // +3 (1.5 cada)
       })
     );
-    expect(res.total).toBe(39);
+    expect(res.total).toBe(36.5);
     expect(res.itens.map((i) => i.chave)).toEqual([
       'gol',
       'assistencia',
       'trave',
       'finalizacao_gol',
       'finalizacao_fora',
+      'falta_sofrida',
+      'penalti_sofrido',
       'desarme',
     ]);
+  });
+
+  it('acumula corretamente eventos positivos e negativos na mesma partida (gol + pênalti perdido / expulsão / faltas / passes errados)', () => {
+    // 1 gol (+10) + 1 pênalti perdido para fora (-5) + 1 falta cometida (-0.3) + 3 passes errados (-0.3) + 2 impedimentos (-0.2) = 4.2
+    const golEPenalti = calcularPontosJogador(
+      baseStats({
+        posicao: 'ATA',
+        gols: 1,
+        penaltisPerdidos: 1,
+        penaltisPerdidosFora: 1,
+        faltasCometidas: 1,
+        passesErrados: 3,
+        impedimentos: 2,
+      })
+    );
+    expect(golEPenalti.total).toBe(4.2);
+
+    // 1 gol (+10) + cartão vermelho (-5) = +5
+    const golEExpulsao = calcularPontosJogador(
+      baseStats({
+        posicao: 'MEI',
+        gols: 1,
+        cartoesVermelhos: 1,
+      })
+    );
+    expect(golEExpulsao.total).toBe(5);
+
+    // Pênalti perdido na trave (-4) acumula com finalização na trave (+3) -> líquido -1
+    const penaltiTrave = calcularPontosJogador(
+      baseStats({
+        posicao: 'ATA',
+        finalizacoesTrave: 1,
+        penaltisPerdidos: 1,
+        penaltisPerdidosTrave: 1,
+      })
+    );
+    expect(penaltiTrave.total).toBe(-1);
+
+    // Pênalti perdido defendido (-3) + pênalti cometido (-2) = -5
+    const penaltiDefECometido = calcularPontosJogador(
+      baseStats({
+        posicao: 'DEF',
+        penaltisPerdidos: 1,
+        penaltisPerdidosDefendido: 1,
+        penaltisCometidos: 1,
+      })
+    );
+    expect(penaltiDefECometido.total).toBe(-5);
   });
 
   it('aplica sem sofrer gol apenas para GOL e DEF conforme minutos em campo', () => {
@@ -109,8 +203,8 @@ describe('Pontuação de jogadores', () => {
     ).toBe(0);
   });
 
-  it('evita dupla contagem nas defesas do goleiro (pênalti defendido, defesa difícil e simples)', () => {
-    // 5 defesas totais, sendo 1 pênalti defendido (+10), 2 difíceis (+6), logo 2 simples (+2)
+  it('evita dupla contagem nas defesas do goleiro (pênalti defendido, grande defesa e defesa)', () => {
+    // 5 defesas totais, sendo 1 pênalti defendido (+10), 2 grandes defesas (+6), logo 2 defesas (+2)
     // 1 gol sofrido (-1) -> total = 17
     const res = calcularPontosJogador(
       baseStats({
@@ -140,15 +234,15 @@ describe('Pontuação de jogadores', () => {
         golsSofridos: 0, // +5 SG
       })
     );
-    // 1 defesa difícil (+3) + SG (+5) = 8
+    // 1 grande defesa (+3) + SG (+5) = 8
     expect(res.total).toBe(8);
   });
 
-  it('substitui cartão amarelo pelo vermelho (inclusive segundo amarelo)', () => {
+  it('substitui cartão amarelo (-1) pelo vermelho (-5), inclusive segundo amarelo', () => {
     const apenasAmarelo = calcularPontosJogador(
       baseStats({ cartoesAmarelos: 1, cartoesVermelhos: 0 })
     );
-    expect(apenasAmarelo.total).toBe(-2);
+    expect(apenasAmarelo.total).toBe(-1);
 
     const segundoAmareloEVermelho = calcularPontosJogador(
       baseStats({ cartoesAmarelos: 2, cartoesVermelhos: 1 })
@@ -158,9 +252,9 @@ describe('Pontuação de jogadores', () => {
     expect(segundoAmareloEVermelho.itens[0]?.chave).toBe('cartao_vermelho');
   });
 
-  it('aplica pênalti perdido (-5) e gol contra (-4)', () => {
+  it('aplica pênalti perdido para fora (-5) e gol contra (-3)', () => {
     const res = calcularPontosJogador(baseStats({ penaltisPerdidos: 1, golsContra: 1 }));
-    expect(res.total).toBe(-9);
+    expect(res.total).toBe(-8);
   });
 });
 
@@ -473,5 +567,688 @@ describe('Análise pós-rodada e próximo adversário', () => {
     expect(analise.historico.bateuRecordePessoal).toBe(true);
     expect(analise.historico.mediaHistorica).toBe(52.5);
     expect(analise.comunidade.mediaMercadoRodada).toBeGreaterThan(0);
+  });
+});
+
+describe('Transferências de clube por rodada', () => {
+  it('garante que todo jogador e técnico aparece no clube correto em todas as 38 rodadas', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const clubesJog = new Map<number, number>(
+      bootstrap.jogadores.map((j) => [j.id, j.idClubeInicial])
+    );
+    const clubesTec = new Map<number, number>(
+      bootstrap.tecnicos.map((t) => [t.id, t.idClubeInicial])
+    );
+
+    const chapecoenseId = bootstrap.clubes.find((c) => c.nome === 'Chapecoense')?.id;
+    const bahiaId = bootstrap.clubes.find((c) => c.nome === 'Bahia')?.id;
+    const leoVieiraId = 166279;
+
+    for (let r = 1; r <= 38; r++) {
+      const arq = path.join(dataDir, 'rodadas', `rodada-${String(r).padStart(2, '0')}.json`);
+      const dados = JSON.parse(fs.readFileSync(arq, 'utf-8')) as DadosRodadaRevelada;
+
+      if (chapecoenseId && bahiaId) {
+        if (r <= 8) {
+          expect(clubesJog.get(leoVieiraId)).toBe(chapecoenseId);
+        } else {
+          expect(clubesJog.get(leoVieiraId)).toBe(bahiaId);
+        }
+      }
+
+      for (const [idStr, st] of Object.entries(dados.estatisticasJogadores)) {
+        expect(clubesJog.get(Number(idStr))).toBe(st.idClube);
+      }
+      for (const [idStr, pt] of Object.entries(dados.pontuacoesTecnicos)) {
+        expect(clubesTec.get(Number(idStr))).toBe(pt.idClube);
+      }
+
+      for (const tr of dados.transferenciasReveladas) {
+        clubesJog.set(tr.idJogador, tr.novoIdClube);
+      }
+      for (const tr of dados.tecnicosClubeRevelados) {
+        clubesTec.set(tr.idTecnico, tr.novoIdClube);
+      }
+    }
+  });
+
+  it('muda Léo Vieira da Chapecoense para o Bahia ao avançar da rodada 8 para a rodada 9', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const chapecoenseId = bootstrap.clubes.find((c) => c.nome === 'Chapecoense')!.id;
+    const bahiaId = bootstrap.clubes.find((c) => c.nome === 'Bahia')!.id;
+    const leoVieiraId = 166279;
+
+    let estado = criarEstadoInicial(bootstrap);
+    for (let r = 1; r <= 8; r++) {
+      expect(estado.rodadaAtual).toBe(r);
+      expect(estado.clubesAtuaisJogadores[leoVieiraId]).toBe(chapecoenseId);
+      const arq = path.join(dataDir, 'rodadas', `rodada-${String(r).padStart(2, '0')}.json`);
+      const dados = JSON.parse(fs.readFileSync(arq, 'utf-8')) as DadosRodadaRevelada;
+      estado = processarRodadaRevelada(estado, dados, bootstrap).proximoEstado;
+    }
+
+    expect(estado.rodadaAtual).toBe(9);
+    expect(estado.clubesAtuaisJogadores[leoVieiraId]).toBe(bahiaId);
+  });
+
+  it('mantém clubesTemporada em bootstrap.json com todos os clubes em que cada jogador entrou em campo', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const clubesReais = new Map<number, number[]>();
+
+    for (let r = 1; r <= 38; r++) {
+      const arq = path.join(dataDir, 'rodadas', `rodada-${String(r).padStart(2, '0')}.json`);
+      const dados = JSON.parse(fs.readFileSync(arq, 'utf-8')) as DadosRodadaRevelada;
+      for (const [idStr, st] of Object.entries(dados.estatisticasJogadores)) {
+        if (st.minutosJogados <= 0) continue;
+        const id = Number(idStr);
+        const lista = clubesReais.get(id) ?? [];
+        if (!lista.includes(st.idClube)) {
+          lista.push(st.idClube);
+        }
+        clubesReais.set(id, lista);
+      }
+    }
+
+    for (const j of bootstrap.jogadores) {
+      expect(j.clubesTemporada).toEqual(clubesReais.get(j.id));
+    }
+
+    const chapecoenseId = bootstrap.clubes.find((c) => c.nome === 'Chapecoense')!.id;
+    const bahiaId = bootstrap.clubes.find((c) => c.nome === 'Bahia')!.id;
+    const golsBahia = bootstrap.jogadores.filter(
+      (j) => (j.posicaoDetalhada ?? j.posicao) === 'GOL' && j.clubesTemporada?.includes(bahiaId)
+    );
+    expect(golsBahia.map((j) => j.nome).sort()).toEqual(['João Paulo', 'Léo Vieira', 'Ronaldo']);
+
+    const leo = bootstrap.jogadores.find((j) => j.id === 166279)!;
+    expect(leo.clubesTemporada).toEqual([chapecoenseId, bahiaId]);
+  });
+});
+
+describe('Validação de cadastro e autenticação', () => {
+  it('valida regra da senha (6+ chars, maiúscula, minúscula, número e especial)', () => {
+    expect(validarRegraSenha('Ab1!x').valida).toBe(false); // 5 chars
+    expect(validarRegraSenha('ab1!xy').valida).toBe(false); // sem maiúscula
+    expect(validarRegraSenha('AB1!XY').valida).toBe(false); // sem minúscula
+    expect(validarRegraSenha('Abc!xy').valida).toBe(false); // sem número
+    expect(validarRegraSenha('Abc123').valida).toBe(false); // sem especial
+    expect(validarRegraSenha('Resenha@1').valida).toBe(true);
+    expect(validarRegraSenha('Ab1!cd').valida).toBe(true);
+  });
+
+  it('formata e valida data de nascimento, WhatsApp e e-mail', () => {
+    expect(formatarDataNascimento('15081995')).toBe('15/08/1995');
+    expect(validarDataNascimento('15/08/1995')).toBe(true);
+    expect(validarDataNascimento('31/02/1995')).toBe(false);
+
+    expect(formatarWhatsApp('11987654321')).toBe('(11) 98765-4321');
+    expect(validarWhatsApp('(11) 98765-4321')).toBe(true);
+    expect(validarWhatsApp('(11) 987')).toBe(false);
+
+    expect(validarEmail('tecnico@resenhafc.com.br')).toBe(true);
+    expect(validarEmail('invalido@')).toBe(false);
+  });
+
+  it('libera acesso admin à aba Editar exclusivamente para stefanobrunofaria@gmail.com', () => {
+    expect(ADMIN_EMAIL).toBe('stefanobrunofaria@gmail.com');
+    expect(usuarioEhAdmin({ email: 'stefanobrunofaria@gmail.com' })).toBe(true);
+    expect(usuarioEhAdmin({ email: 'STEFANOBRUNOFARIA@GMAIL.COM' })).toBe(true);
+    expect(usuarioEhAdmin({ email: 'outro@gmail.com' })).toBe(false);
+    expect(usuarioEhAdmin(null)).toBe(false);
+  });
+
+  it('inclui os clubes extras na lista ordenada de clube do coração', () => {
+    const lista = listarClubesCoracao([{ nome: 'Bahia' }, { nome: 'Flamengo' }]);
+    for (const extra of CLUBES_CORACAO_EXTRAS) {
+      expect(lista).toContain(extra);
+    }
+    expect(lista).toContain('Bahia');
+    expect(lista).toContain('Flamengo');
+    expect(lista).toContain('Novorizontino');
+    expect(lista).toContain('Vila Nova-GO');
+    expect(lista).toContain('Atlético-GO');
+    expect(lista).toContain('Goiás');
+    expect(lista).toContain('Sport');
+    expect(lista).toContain('América-MG');
+    expect(lista).toContain('Juventude');
+    expect(lista).toContain('Paysandu');
+  });
+
+  it('sugere automaticamente sigla de 3 letras maiúsculas a partir do nome do time', () => {
+    expect(sugerirSiglaTime('Resenha do Stefano')).toBe('RST');
+    expect(sugerirSiglaTime('Clube Atlético Mineiro')).toBe('CAM');
+    expect(sugerirSiglaTime('Flamengo')).toBe('FLA');
+    expect(sugerirSiglaTime('Grêmio Gaúcho')).toBe('GGA');
+    expect(sugerirSiglaTime('')).toBe('');
+  });
+});
+
+describe('Sugestão automática de posição em massa no editor', () => {
+  const criarJog = (
+    id: number,
+    idClube: number,
+    posicao: Posicao,
+    posicaoDetalhada: 'GOL' | 'DEF' | 'LAT' | 'ZAG' | 'VOL' | 'MEI' | 'ATA'
+  ) => ({
+    id,
+    nome: `Jog ${id}`,
+    posicao,
+    posicaoDetalhada,
+    idClubeInicial: idClube,
+    clubesTemporada: [idClube],
+    urlFoto: null,
+    precoInicial: 8,
+    origemPreco: {
+      origem: 'sem_historico' as const,
+      temporadaUsada: null,
+      jogos: 0,
+      somaPontosBruta: 0,
+      mediaBruta: null,
+      notaAjustada: null,
+      percentil: 0.35,
+    },
+    historico: [],
+  });
+
+  it('sugere ZAG para defensores até 2 zagueiros preenchidos e LAT quando já houver mais de 2', () => {
+    const d1 = criarJog(1, 10, 'DEF', 'DEF');
+    const z1 = criarJog(2, 10, 'DEF', 'ZAG');
+    const z2 = criarJog(3, 10, 'DEF', 'ZAG');
+    const z3 = criarJog(4, 10, 'DEF', 'ZAG');
+
+    // Com 2 zagueiros preenchidos (<= 2) -> 1ª sugestão ZAG, 2ª sugestão LAT
+    const ordemAte2 = sugerirOrdemPosicoesEmMassa({
+      selecionados: [d1],
+      todosJogadores: [d1, z1, z2],
+      filtroClube: 10,
+      clubesAtuaisJogadores: {},
+    });
+    expect(ordemAte2).toEqual(['ZAG', 'LAT']);
+    expect(ordenarOpcoesPorSugestao(ordemAte2).slice(0, 2).map((o) => o.id)).toEqual(['ZAG', 'LAT']);
+    expect(
+      sugerirPosicaoEmMassa({
+        selecionados: [d1],
+        todosJogadores: [d1, z1, z2],
+        filtroClube: 10,
+        clubesAtuaisJogadores: {},
+      })
+    ).toBe('ZAG');
+
+    // Com 3 zagueiros preenchidos (> 2) -> 1ª sugestão LAT, 2ª sugestão ZAG
+    const ordemMais2 = sugerirOrdemPosicoesEmMassa({
+      selecionados: [d1],
+      todosJogadores: [d1, z1, z2, z3],
+      filtroClube: 10,
+      clubesAtuaisJogadores: {},
+    });
+    expect(ordemMais2).toEqual(['LAT', 'ZAG']);
+    expect(ordenarOpcoesPorSugestao(ordemMais2).slice(0, 2).map((o) => o.id)).toEqual(['LAT', 'ZAG']);
+    expect(
+      sugerirPosicaoEmMassa({
+        selecionados: [d1],
+        todosJogadores: [d1, z1, z2, z3],
+        filtroClube: 10,
+        clubesAtuaisJogadores: {},
+      })
+    ).toBe('LAT');
+  });
+
+  it('sugere VOL para meias e MEI para atacantes', () => {
+    const m1 = criarJog(10, 10, 'MEI', 'MEI');
+    const a1 = criarJog(20, 10, 'ATA', 'ATA');
+
+    expect(
+      sugerirPosicaoEmMassa({
+        selecionados: [m1],
+        todosJogadores: [m1, a1],
+        filtroClube: 10,
+        clubesAtuaisJogadores: {},
+      })
+    ).toBe('VOL');
+
+    expect(
+      sugerirPosicaoEmMassa({
+        selecionados: [a1],
+        todosJogadores: [m1, a1],
+        filtroClube: 10,
+        clubesAtuaisJogadores: {},
+      })
+    ).toBe('MEI');
+  });
+
+  it('posiciona laterais (LAT) nas pontas da linha defensiva em formações com 4 ou 5 defensores', () => {
+    const lat1 = criarJog(101, 10, 'DEF', 'LAT');
+    const lat2 = criarJog(102, 10, 'DEF', 'LAT');
+    const zag1 = criarJog(103, 10, 'DEF', 'ZAG');
+    const zag2 = criarJog(104, 10, 'DEF', 'ZAG');
+    const zag3 = criarJog(105, 10, 'DEF', 'ZAG');
+    const mapa = new Map([lat1, lat2, zag1, zag2, zag3].map((j) => [j.id, j]));
+
+    // 4 defensores com apenas 2 laterais escalados -> laterais nas pontas (0 e 3), miolo vazio
+    expect(distribuirDefensoresNosSlots([101, 102], 4, mapa)).toEqual([
+      101,
+      undefined,
+      undefined,
+      102,
+    ]);
+
+    // 4 defensores completos -> [LAT, ZAG, ZAG, LAT]
+    expect(distribuirDefensoresNosSlots([103, 101, 104, 102], 4, mapa)).toEqual([
+      101, 103, 104, 102,
+    ]);
+
+    // 5 defensores completos -> [LAT, ZAG, ZAG, ZAG, LAT]
+    expect(distribuirDefensoresNosSlots([103, 104, 101, 105, 102], 5, mapa)).toEqual([
+      101, 103, 104, 105, 102,
+    ]);
+  });
+});
+
+describe('Técnicos ativos por rodada', () => {
+  it('disponibiliza exatamente os 20 técnicos que comandaram os clubes em cada uma das 38 rodadas', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    for (let r = 1; r <= 38; r++) {
+      const arq = path.join(dataDir, 'rodadas', `rodada-${String(r).padStart(2, '0')}.json`);
+      const dados = JSON.parse(fs.readFileSync(arq, 'utf-8')) as DadosRodadaRevelada;
+      const esperados = Object.keys(dados.pontuacoesTecnicos)
+        .map(Number)
+        .sort((a, b) => a - b);
+      const ativos = bootstrap.tecnicos
+        .filter((t) => t.rodadasAtivas?.includes(r))
+        .map((t) => t.id)
+        .sort((a, b) => a - b);
+
+      expect(ativos).toHaveLength(20);
+      expect(ativos).toEqual(esperados);
+    }
+  });
+
+  it('remove e reembolsa automaticamente o técnico que deixa o clube antes da próxima rodada', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    // Encontra um técnico que trabalhou na rodada R mas não na rodada R+1
+    let rodadaAlvo = 0;
+    let idTecnicoAlvo = 0;
+    for (const t of bootstrap.tecnicos) {
+      const ativas = t.rodadasAtivas ?? [];
+      for (const r of ativas) {
+        if (r < 38 && !ativas.includes(r + 1)) {
+          rodadaAlvo = r;
+          idTecnicoAlvo = t.id;
+          break;
+        }
+      }
+      if (rodadaAlvo > 0) break;
+    }
+    expect(rodadaAlvo).toBeGreaterThan(0);
+
+    let estado = criarEstadoInicial(bootstrap);
+    for (let r = 1; r < rodadaAlvo; r++) {
+      const arq = path.join(dataDir, 'rodadas', `rodada-${String(r).padStart(2, '0')}.json`);
+      const dados = JSON.parse(fs.readFileSync(arq, 'utf-8')) as DadosRodadaRevelada;
+      estado = processarRodadaRevelada(estado, dados, bootstrap).proximoEstado;
+    }
+
+    const precoAntes = estado.precosTecnicos[idTecnicoAlvo] ?? 5;
+    estado = {
+      ...estado,
+      caixa: Number((estado.caixa - precoAntes).toFixed(2)),
+      escalacaoAtual: {
+        ...estado.escalacaoAtual,
+        idTecnico: idTecnicoAlvo,
+      },
+    };
+
+    const arqAlvo = path.join(
+      dataDir,
+      'rodadas',
+      `rodada-${String(rodadaAlvo).padStart(2, '0')}.json`
+    );
+    const dadosAlvo = JSON.parse(fs.readFileSync(arqAlvo, 'utf-8')) as DadosRodadaRevelada;
+    const { proximoEstado, resumoRodada } = processarRodadaRevelada(estado, dadosAlvo, bootstrap);
+
+    expect(proximoEstado.rodadaAtual).toBe(rodadaAlvo + 1);
+    expect(proximoEstado.escalacaoAtual.idTecnico).toBeNull();
+    // Patrimônio após a rodada deve ser preservado (preço atualizado do técnico voltou para o caixa)
+    expect(proximoEstado.caixa).toBeCloseTo(resumoRodada.patrimonioDepois, 2);
+  });
+});
+
+describe('Página inicial: Seleção da Rodada, rankings e alertas de indisponibilidade', () => {
+  it('monta a Seleção da Rodada dinamicamente conforme a formação escolhida (4-3-3 vs 3-5-2)', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const r1 = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'rodadas', 'rodada-01.json'), 'utf-8')
+    ) as DadosRodadaRevelada;
+    const jogadoresPorId = new Map(bootstrap.jogadores.map((j) => [j.id, j]));
+    const tecnicosPorId = new Map(bootstrap.tecnicos.map((t) => [t.id, t]));
+
+    const sel433 = calcularSelecaoDaRodada(r1, '4-3-3', jogadoresPorId, tecnicosPorId);
+    const sel352 = calcularSelecaoDaRodada(r1, '3-5-2', jogadoresPorId, tecnicosPorId);
+
+    expect(sel433.titularesPorPosicao.GOL).toHaveLength(1);
+    expect(sel433.titularesPorPosicao.DEF).toHaveLength(4);
+    expect(sel433.titularesPorPosicao.MEI).toHaveLength(3);
+    expect(sel433.titularesPorPosicao.ATA).toHaveLength(3);
+    expect(sel433.idsTitulares).toHaveLength(11);
+    expect(sel433.tecnico).not.toBeNull();
+
+    expect(sel352.titularesPorPosicao.GOL).toHaveLength(1);
+    expect(sel352.titularesPorPosicao.DEF).toHaveLength(3);
+    expect(sel352.titularesPorPosicao.MEI).toHaveLength(5);
+    expect(sel352.titularesPorPosicao.ATA).toHaveLength(2);
+    expect(sel352.idsTitulares).toHaveLength(11);
+    expect(sel352.idsTitulares).not.toEqual(sel433.idsTitulares);
+
+    // Craque da Rodada deve ser o jogador com maior pontuação geral da rodada
+    const craqueId = encontrarCraqueDaRodada(r1, jogadoresPorId);
+    expect(craqueId).not.toBeNull();
+    const maxPts = Math.max(
+      ...Object.values(r1.pontuacoesJogadores)
+        .filter((p) => p.jogou)
+        .map((p) => p.total)
+    );
+    expect(r1.pontuacoesJogadores[craqueId!]?.total).toBe(maxPts);
+
+    // Maior pontuador do time deve retornar o maior entre os IDs escalados
+    const meuTimeIds = sel433.idsTitulares.slice(0, 5);
+    const capitaoId = encontrarMaiorPontuadorTime(meuTimeIds, r1);
+    expect(meuTimeIds).toContain(capitaoId);
+    const maxMeuTime = Math.max(...meuTimeIds.map((id) => r1.pontuacoesJogadores[id]?.total ?? -Infinity));
+    expect(r1.pontuacoesJogadores[capitaoId!]?.total).toBe(maxMeuTime);
+  });
+
+  it('ordena todos os jogadores que entraram em campo por pontuação e valorização (maior/menor)', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const r1 = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'rodadas', 'rodada-01.json'), 'utf-8')
+    ) as DadosRodadaRevelada;
+    const estadoInicial = criarEstadoInicial(bootstrap);
+    const { proximoEstado } = processarRodadaRevelada(estadoInicial, r1, bootstrap);
+    const jogadoresPorId = new Map(bootstrap.jogadores.map((j) => [j.id, j]));
+
+    const emCampo = listarJogadoresEmCampoNaRodada(
+      r1,
+      jogadoresPorId,
+      proximoEstado.precosJogadores,
+      proximoEstado.ultimasVariacoesJogadores
+    );
+    expect(emCampo.length).toBeGreaterThan(200);
+
+    const ptsDesc = ordenarRankingJogadores(emCampo, 'pontuacao', 'desc');
+    const ptsAsc = ordenarRankingJogadores(emCampo, 'pontuacao', 'asc');
+    expect(ptsDesc[0]!.pontos).toBeGreaterThanOrEqual(ptsDesc[ptsDesc.length - 1]!.pontos);
+    expect(ptsAsc[0]!.pontos).toBeLessThanOrEqual(ptsAsc[ptsAsc.length - 1]!.pontos);
+
+    const valDesc = ordenarRankingJogadores(emCampo, 'valorizacao', 'desc');
+    const valAsc = ordenarRankingJogadores(emCampo, 'valorizacao', 'asc');
+    expect(valDesc[0]!.variacao).toBeGreaterThanOrEqual(valDesc[valDesc.length - 1]!.variacao);
+    expect(valAsc[0]!.variacao).toBeLessThanOrEqual(valAsc[valAsc.length - 1]!.variacao);
+  });
+
+  it('detecta titulares ou reservas suspensos/lesionados na última escalação salva', () => {
+    const j1: JogadorCatalogo = {
+      id: 1,
+      nome: 'Zagueiro Titular',
+      posicao: 'DEF',
+      posicaoDetalhada: 'ZAG',
+      idClubeInicial: 10,
+      urlFoto: null,
+      precoInicial: 8,
+      origemPreco: {
+        origem: 'sem_historico',
+        temporadaUsada: null,
+        jogos: 0,
+        somaPontosBruta: 0,
+        mediaBruta: null,
+        notaAjustada: null,
+        percentil: 0.35,
+      },
+      historico: [],
+    };
+    const j2: JogadorCatalogo = {
+      ...j1,
+      id: 2,
+      nome: 'Atacante Reserva',
+      posicao: 'ATA',
+      posicaoDetalhada: 'ATA',
+    };
+    const alertas = verificarAlertasProximaEscalacao({
+      escalacaoAtual: {
+        formacao: '4-3-3',
+        titulares: [1],
+        reservas: { ATA: 2 },
+        idTecnico: null,
+      },
+      jogadoresPorId: new Map<number, JogadorCatalogo>([
+        [1, j1],
+        [2, j2],
+      ]),
+      tecnicosPorId: new Map(),
+      clubesAtuaisJogadores: { 1: 10, 2: 10 },
+      clubesAtuaisTecnicos: {},
+      indisponiveisRodadaAtual: {
+        1: { idJogador: 1, rodada: 2, status: 'suspenso' },
+        2: { idJogador: 2, rodada: 2, status: 'lesionado' },
+      },
+      rodadaAtual: 2,
+    });
+    expect(alertas).toHaveLength(2);
+    expect(alertas[0]).toMatchObject({ id: 1, papel: 'titular', motivo: 'suspenso' });
+    expect(alertas[1]).toMatchObject({ id: 2, papel: 'reserva', motivo: 'lesionado' });
+  });
+});
+
+describe('Sistema de Ligas (Nacional, Pontos Corridos, Mata-Mata e Personalizadas)', () => {
+  const criarMembro = (
+    usuarioId: string,
+    nomeTime: string,
+    pontosPorRodada: Record<number, number>,
+    patrimonioAtual = 100
+  ): MembroLiga => ({
+    usuarioId,
+    nome: nomeTime,
+    nomeTime,
+    siglaTime: nomeTime.slice(0, 3).toUpperCase(),
+    escudoModelo: 1,
+    uniformeFormato: 'listrada_vertical',
+    uniformeCorPrimaria: '#16803C',
+    uniformeCorSecundaria: '#EAB308',
+    uniformeCorGola: '#EAB308',
+    uniformeCorCalcao: '#16803C',
+    patrocinadorId: 'nenhum',
+    pontosPorRodada,
+    pontosTotaisTemporada: Object.values(pontosPorRodada).reduce((a, b) => a + b, 0),
+    patrimonioAtual,
+  });
+
+  const criarLigaMock = (
+    ligaId: string,
+    tipo: LigaItem['tipo'],
+    override: Partial<LigaItem> = {}
+  ): LigaItem => ({
+    ligaId,
+    nome: `Liga ${ligaId}`,
+    tipo,
+    codigoConvite: 'ABC123',
+    criadorUsuarioId: 'u1',
+    rodadaInicio: 1,
+    duracaoRodadas: 38,
+    rodadaFim: 38,
+    maxParticipantes: null,
+    membros: [],
+    ...override,
+  });
+
+  it('permite 1 Liga Nacional automática + até 3 de cada modalidade (máximo 10 ligas ao todo)', () => {
+    const ligas: LigaItem[] = [
+      criarLigaMock('nac', 'nacional'),
+      criarLigaMock('pc1', 'pontos_corridos'),
+      criarLigaMock('pc2', 'pontos_corridos'),
+    ];
+
+    // Liga Nacional NÃO conta no limite das 3 ligas de pontos corridos
+    expect(podeParticiparDeLiga(ligas, 'pontos_corridos').permitido).toBe(true);
+
+    ligas.push(criarLigaMock('pc3', 'pontos_corridos'));
+    expect(podeParticiparDeLiga(ligas, 'pontos_corridos').permitido).toBe(false);
+    expect(podeParticiparDeLiga(ligas, 'mata_mata').permitido).toBe(true);
+    expect(podeParticiparDeLiga(ligas, 'personalizada').permitido).toBe(true);
+
+    ligas.push(
+      criarLigaMock('mm1', 'mata_mata'),
+      criarLigaMock('mm2', 'mata_mata'),
+      criarLigaMock('mm3', 'mata_mata'),
+      criarLigaMock('pe1', 'personalizada'),
+      criarLigaMock('pe2', 'personalizada'),
+      criarLigaMock('pe3', 'personalizada')
+    );
+
+    const cont = contarLigasPorModalidade(ligas);
+    expect(cont).toEqual({
+      nacional: 1,
+      pontos_corridos: 3,
+      mata_mata: 3,
+      personalizada: 3,
+      total: 10,
+    });
+    expect(podeParticiparDeLiga(ligas, 'pontos_corridos').permitido).toBe(false);
+    expect(podeParticiparDeLiga(ligas, 'mata_mata').permitido).toBe(false);
+    expect(podeParticiparDeLiga(ligas, 'personalizada').permitido).toBe(false);
+  });
+
+  it('zera pontuação anterior em campeonatos personalizados e soma apenas as rodadas configuradas', () => {
+    const m1 = criarMembro('u1', 'Time A', { 1: 120, 2: 40, 3: 55, 4: 90 });
+    const m2 = criarMembro('u2', 'Time B', { 1: 50, 2: 70, 3: 60, 4: 30 });
+
+    // Liga personalizada valendo por 2 rodadas (Rodada 2 e Rodada 3): R1 e R4 não contam!
+    const ligaPers = criarLigaMock('pers1', 'personalizada', {
+      rodadaInicio: 2,
+      duracaoRodadas: 2,
+      rodadaFim: 3,
+      membros: [m1, m2],
+    });
+    const classif = calcularClassificacaoLiga(ligaPers);
+    expect(classif[0]?.membro.usuarioId).toBe('u2');
+    expect(classif[0]?.pontosLiga).toBe(130); // 70 + 60
+    expect(classif[1]?.membro.usuarioId).toBe('u1');
+    expect(classif[1]?.pontosLiga).toBe(95); // 40 + 55
+
+    // Antes da rodada inicial (ex.: começa na R5), todos começam com 0 ponto
+    const ligaFutura = criarLigaMock('pers2', 'personalizada', {
+      rodadaInicio: 5,
+      duracaoRodadas: 3,
+      rodadaFim: 7,
+      membros: [m1, m2],
+    });
+    const classifZero = calcularClassificacaoLiga(ligaFutura);
+    expect(classifZero[0]?.pontosLiga).toBe(0);
+    expect(classifZero[1]?.pontosLiga).toBe(0);
+  });
+
+  it('inicia mata-mata com 0 ponto e avança vencedores apenas pela pontuação da rodada do confronto', () => {
+    const m1 = criarMembro('u1', 'Alfa FC', { 1: 150, 2: 45, 3: 60 });
+    const m2 = criarMembro('u2', 'Beta FC', { 1: 20, 2: 80, 3: 90 });
+    const m3 = criarMembro('u3', 'Gama FC', { 1: 140, 2: 70, 3: 50 });
+    const m4 = criarMembro('u4', 'Delta FC', { 1: 30, 2: 40, 3: 85 });
+
+    // Mata-mata de 4 times começando na Rodada 2 (R1 não conta!)
+    const ligaMM = criarLigaMock('mm1', 'mata_mata', {
+      rodadaInicio: 2,
+      duracaoRodadas: 2,
+      rodadaFim: 3,
+      maxParticipantes: 4,
+      membros: [m1, m2, m3, m4],
+    });
+
+    const chave = gerarChaveMataMata(ligaMM);
+    expect(chave.fases).toHaveLength(2); // Semifinal (R2) e Final (R3)
+    expect(chave.fases[0]?.nome).toBe('Semifinal');
+    expect(chave.fases[1]?.nome).toBe('Final');
+    // Na semifinal (R2): u2 (80) vence u1 (45); u3 (70) vence u4 (40)
+    expect(chave.fases[0]?.confrontos[0]?.vencedor?.usuarioId).toBe('u2');
+    expect(chave.fases[0]?.confrontos[1]?.vencedor?.usuarioId).toBe('u3');
+    // Na final (R3): u2 (90) vence u3 (50) -> campeão u2!
+    expect(chave.campeao?.usuarioId).toBe('u2');
+  });
+});
+
+describe('Roteamento por URL de páginas e abas', () => {
+  it('interpreta e constrói corretamente todas as rotas de páginas, sub-abas e modais', () => {
+    expect(parsearRota('/').aba).toBe('inicio');
+    expect(parsearRota('/inicio').aba).toBe('inicio');
+    expect(parsearRota('/escalacao').aba).toBe('escalacao');
+    expect(parsearRota('/jogos').aba).toBe('jogos');
+    expect(parsearRota('/regras').aba).toBe('regras');
+    expect(parsearRota('/historico').aba).toBe('historico');
+    expect(parsearRota('/resultado/rodada-4')).toMatchObject({ aba: 'resultado', rodada: 4 });
+    expect(parsearRota('/ligas/mata-mata')).toMatchObject({
+      aba: 'ligas',
+      filtroLigas: 'mata_mata',
+    });
+    expect(parsearRota('/editar/disponibilidade')).toMatchObject({
+      aba: 'editar',
+      subAbaEditor: 'disponibilidade',
+    });
+    expect(parsearRota('/editar/jogadores')).toMatchObject({
+      aba: 'editar',
+      subAbaEditor: 'jogador_posicao',
+    });
+    expect(parsearRota('/conta').modalPerfil).toBe('conta');
+    expect(parsearRota('/editar-time/escudo')).toMatchObject({
+      modalPerfil: 'time',
+      abaTime: 'escudo',
+    });
+    expect(parsearRota('/cadastro').modoAuth).toBe('cadastro');
+
+    expect(construirCaminhoAba('jogos')).toBe('/jogos');
+    expect(construirCaminhoAba('escalacao')).toBe('/escalacao');
+    expect(construirCaminhoAba('ligas')).toBe('/ligas');
+    expect(construirCaminhoAba('ligas', { filtroLigas: 'pontos_corridos' })).toBe(
+      '/ligas/pontos-corridos'
+    );
+    expect(construirCaminhoAba('editar', { subAbaEditor: 'disponibilidade' })).toBe(
+      '/editar/disponibilidade'
+    );
+    expect(construirCaminhoAba('editar', { subAbaEditor: 'jogador_posicao' })).toBe(
+      '/editar/jogadores'
+    );
+    expect(construirCaminhoAuth('cadastro')).toBe('/cadastro');
+    expect(construirCaminhoTime('formato', true)).toBe('/criar-time/uniforme');
+    expect(construirCaminhoTime('patrocinio', false)).toBe('/editar-time/patrocinador');
+  });
+
+  it('normaliza busca ignorando acentos e cedilha (ex.: "ze rafa" encontra "Zé Rafael")', () => {
+    expect(normalizarTextoBusca('Zé Rafael').includes(normalizarTextoBusca('ze rafa'))).toBe(true);
+    expect(normalizarTextoBusca('São Paulo').includes(normalizarTextoBusca('sao paulo'))).toBe(true);
+    expect(normalizarTextoBusca('Grêmio').includes(normalizarTextoBusca('gremio'))).toBe(true);
+    expect(normalizarTextoBusca('Léo Ortiz').includes(normalizarTextoBusca('leo ortiz'))).toBe(true);
   });
 });

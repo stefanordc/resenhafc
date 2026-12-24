@@ -18,6 +18,7 @@ import {
   type Clube,
   type DadosRodadaRevelada,
   type JogadorCatalogo,
+  type PosicaoDetalhada,
   type TecnicoCatalogo,
 } from '../engine';
 import type { HistoricoRodadaSalvo } from '../state/gameStore';
@@ -99,9 +100,9 @@ export function RoundResultView({
   return (
     <div className="space-y-5">
       {/* 1. Banner principal de pontuação da rodada */}
-      <div className="relative overflow-hidden rounded-3xl border border-emerald-400/35 bg-gradient-to-br from-emerald-900/90 via-emerald-950 to-slate-950 p-5 sm:p-6 shadow-2xl">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
+      <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl border border-emerald-400/35 bg-gradient-to-br from-emerald-900/90 via-emerald-950 to-slate-950 p-4 sm:p-6 shadow-2xl">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3 py-1 text-xs font-extrabold text-amber-300 ring-1 ring-amber-400/40">
                 <Trophy className="h-3.5 w-3.5" />
@@ -119,10 +120,10 @@ export function RoundResultView({
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ type: 'spring', stiffness: 280, damping: 22 }}
-              className="mt-2 text-4xl sm:text-5xl font-black text-white tabular-nums"
+              className="mt-2 text-3xl xs:text-4xl sm:text-5xl font-black text-white tabular-nums"
             >
               {resumo.pontosTotal.toFixed(2).replace('.', ',')}{' '}
-              <span className="text-lg font-bold text-emerald-300">pts</span>
+              <span className="text-base sm:text-lg font-bold text-emerald-300">pts</span>
             </motion.div>
             <p className="mt-1 text-xs text-emerald-100/80">
               {analise.ativosQueValorizaram} valorizaram • {analise.ativosQueDesvalorizaram}{' '}
@@ -133,19 +134,19 @@ export function RoundResultView({
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:min-w-[290px] tabular-nums">
-            <div className="rounded-2xl bg-black/40 p-3 border border-white/10">
+          <div className="grid grid-cols-2 gap-2.5 md:min-w-[290px] tabular-nums">
+            <div className="min-w-0 rounded-2xl bg-black/40 p-3 border border-white/10">
               <div className="text-[11px] text-slate-400">Patrimônio</div>
-              <div className="text-lg font-black text-emerald-300">
+              <div className="truncate text-base sm:text-lg font-black text-emerald-300">
                 {formatCurrency(resumo.patrimonioDepois, true)}
               </div>
               <div className="mt-1">
                 <VariacaoBadge valor={resumo.variacaoPatrimonio} />
               </div>
             </div>
-            <div className="rounded-2xl bg-black/40 p-3 border border-white/10">
+            <div className="min-w-0 rounded-2xl bg-black/40 p-3 border border-white/10">
               <div className="text-[11px] text-slate-400">Técnico</div>
-              <div className="text-lg font-black text-purple-300">
+              <div className="truncate text-base sm:text-lg font-black text-purple-300">
                 {resumo.pontosTecnico.toFixed(2).replace('.', ',')} pts
               </div>
               <div className="mt-1 text-[11px] text-slate-400 truncate">{tec?.nome ?? '—'}</div>
@@ -154,13 +155,13 @@ export function RoundResultView({
         </div>
 
         {ehRodadaRecente && (
-          <div className="mt-5 flex justify-end">
+          <div className="mt-4 sm:mt-5 flex justify-end">
             <motion.button
               type="button"
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               onClick={onIrProximaRodada}
-              className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-6 py-3 text-sm font-black text-slate-950 shadow-lg shadow-amber-400/20 hover:bg-amber-300"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 py-3 text-sm font-black text-slate-950 shadow-lg shadow-amber-400/20 hover:bg-amber-300"
             >
               {acabouTemporada
                 ? 'Ver resumo final da temporada'
@@ -198,7 +199,7 @@ export function RoundResultView({
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <PosicaoBadge pos={item.posicao as 'GOL' | 'DEF' | 'LAT' | 'ZAG' | 'MEI' | 'ATA' | 'TEC'} />
+                        <PosicaoBadge pos={item.posicao as PosicaoDetalhada | 'TEC'} />
                         <span className="truncate text-xs sm:text-sm font-extrabold text-white">
                           {item.nome}
                         </span>
@@ -242,7 +243,7 @@ export function RoundResultView({
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <PosicaoBadge pos={item.posicao as 'GOL' | 'DEF' | 'LAT' | 'ZAG' | 'MEI' | 'ATA' | 'TEC'} />
+                        <PosicaoBadge pos={item.posicao as PosicaoDetalhada | 'TEC'} />
                         <span className="truncate text-xs sm:text-sm font-extrabold text-white">
                           {item.nome}
                         </span>
@@ -270,7 +271,7 @@ export function RoundResultView({
       </div>
 
       {/* 3. Análise do time, comparativo histórico e comparativo com demais usuários */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {/* Análise do time por setor */}
         <div className="rounded-2xl border border-white/10 bg-slate-900/85 p-4 space-y-3">
           <h3 className="text-sm font-black text-white flex items-center gap-1.5">
@@ -443,7 +444,7 @@ export function RoundResultView({
 
           {analise.comunidade.usuariosReais ? (
             <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 p-2.5 text-xs text-sky-100">
-              <strong>Comunidade no banco ({analise.comunidade.usuariosReais.totalRegistros} times):</strong>{' '}
+              <strong>Demais participantes ({analise.comunidade.usuariosReais.totalRegistros} times):</strong>{' '}
               média real{' '}
               <strong>
                 {analise.comunidade.usuariosReais.mediaUsuarios.toFixed(2).replace('.', ',')} pts
@@ -485,7 +486,7 @@ export function RoundResultView({
                         {det.itens
                           .map(
                             (i) =>
-                              `${i.rotulo} ×${i.quantidade} (${i.pontosTotal >= 0 ? '+' : ''}${i.pontosTotal})`
+                              `${i.rotulo} ×${i.quantidade} (${i.pontosTotal >= 0 ? '+' : ''}${String(i.pontosTotal).replace('.', ',')})`
                           )
                           .join(' • ')}
                       </div>
@@ -502,7 +503,7 @@ export function RoundResultView({
       )}
 
       {/* 5. Pontuação detalhada dos titulares, técnico e placares da rodada */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-6 items-start">
         <div className="lg:col-span-7 space-y-2.5">
           <h3 className="text-sm font-black text-white flex items-center gap-1.5">
             <TrendingUp className="h-4 w-4 text-emerald-400" />
@@ -554,7 +555,7 @@ export function RoundResultView({
                     </div>
                   </button>
 
-                  <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                  <div className="flex items-center gap-2 sm:gap-3 shrink-0 tabular-nums">
                     {val && (
                       <div className="text-right">
                         <div className="text-xs font-bold text-amber-300">
@@ -564,7 +565,7 @@ export function RoundResultView({
                       </div>
                     )}
                     <div
-                      className={`min-w-[62px] rounded-xl px-2.5 py-1.5 text-center text-sm font-black ${
+                      className={`min-w-[54px] sm:min-w-[62px] rounded-xl px-2 sm:px-2.5 py-1.5 text-center text-xs sm:text-sm font-black ${
                         !pont?.jogou
                           ? 'bg-slate-800 text-slate-400'
                           : pont.total > 0
@@ -591,7 +592,10 @@ export function RoundResultView({
                         }`}
                       >
                         {it.rotulo} ×{it.quantidade} (
-                        {it.pontosTotal >= 0 ? `+${it.pontosTotal}` : it.pontosTotal})
+                        {it.pontosTotal >= 0
+                          ? `+${String(it.pontosTotal).replace('.', ',')}`
+                          : String(it.pontosTotal).replace('.', ',')}
+                        )
                       </span>
                     ))}
                   </div>
@@ -601,19 +605,19 @@ export function RoundResultView({
           })}
 
           {tec && (
-            <div className="rounded-2xl border border-purple-400/30 bg-purple-950/35 p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
+            <div className="rounded-2xl border border-purple-400/30 bg-purple-950/35 p-3 sm:p-3.5 space-y-2">
+              <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <PersonAvatar
                     nome={tec.nome}
                     urlFoto={tec.urlFoto}
                     clube={clubesPorId.get(pontTec?.idClube ?? tec.idClubeInicial)}
                     size="md"
                   />
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <PosicaoBadge pos="TEC" />
-                      <span className="text-sm font-extrabold text-white">{tec.nome}</span>
+                      <span className="truncate text-sm font-extrabold text-white">{tec.nome}</span>
                     </div>
                     <div className="text-[11px] text-purple-200/80">
                       {pontTec
@@ -623,7 +627,7 @@ export function RoundResultView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 tabular-nums">
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto tabular-nums">
                   {resumo.valorizacaoTecnico && (
                     <div className="text-right">
                       <div className="text-xs font-bold text-amber-300">
@@ -656,17 +660,19 @@ export function RoundResultView({
                     key={p.idJogo}
                     className="rounded-xl border border-white/10 bg-slate-900/80 p-2.5 space-y-1.5"
                   >
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 sm:gap-2 text-xs">
                       <div className="flex items-center justify-end gap-1.5 min-w-0">
-                        <span className="truncate font-bold text-white">{mand?.nome}</span>
+                        <span className="xs:hidden font-bold text-white">{mand?.sigla}</span>
+                        <span className="hidden xs:inline truncate font-bold text-white">{mand?.nome}</span>
                         <ClubBadge clube={mand} size="xs" />
                       </div>
-                      <span className="rounded-lg bg-black/50 px-2 py-1 font-black text-amber-300 tabular-nums">
+                      <span className="rounded-lg bg-black/50 px-2 py-1 font-black text-amber-300 tabular-nums whitespace-nowrap">
                         {p.golsMandante} × {p.golsVisitante}
                       </span>
                       <div className="flex items-center gap-1.5 min-w-0">
                         <ClubBadge clube={vis} size="xs" />
-                        <span className="truncate font-bold text-white">{vis?.nome}</span>
+                        <span className="xs:hidden font-bold text-white">{vis?.sigla}</span>
+                        <span className="hidden xs:inline truncate font-bold text-white">{vis?.nome}</span>
                       </div>
                     </div>
                     {p.gols.length > 0 && (

@@ -45,25 +45,25 @@ export function MatchesTab({
   const tabelaExibida = abaTabela === '2026' ? classificacaoAtual : tabelaFinal2025;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-6 items-start">
       {/* Confrontos da rodada */}
-      <div className="lg:col-span-7 space-y-3">
-        <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-900/85 p-3.5">
+      <div className="lg:col-span-7 2xl:col-span-8 space-y-3">
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-900/85 p-3 sm:p-3.5">
           <button
             type="button"
             disabled={rodadaSelecionada <= 1}
             onClick={() => setRodadaSelecionada((r) => Math.max(1, r - 1))}
             aria-label="Rodada anterior"
-            className="rounded-xl bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-35"
+            className="shrink-0 rounded-xl bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-35"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
 
-          <div className="text-center">
-            <div className="text-base font-black text-white">
+          <div className="text-center min-w-0">
+            <div className="text-sm sm:text-base font-black text-white">
               Rodada {rodadaSelecionada} de {APP_CONFIG.season.totalRounds}
             </div>
-            <div className="text-xs font-semibold text-slate-400">
+            <div className="text-[11px] sm:text-xs font-semibold text-slate-400">
               {dadosRevelados
                 ? 'Resultados revelados'
                 : rodadaSelecionada === rodadaAtual
@@ -79,13 +79,13 @@ export function MatchesTab({
               setRodadaSelecionada((r) => Math.min(APP_CONFIG.season.totalRounds, r + 1))
             }
             aria-label="Próxima rodada"
-            className="rounded-xl bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-35"
+            className="shrink-0 rounded-xl bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-35"
           >
             <ChevronRight className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="space-y-2.5">
+        <div className="grid grid-cols-1 2xl:grid-cols-2 gap-2.5">
           {dadosRevelados
             ? dadosRevelados.partidas.map((p) => {
                 const mand = clubesPorId.get(p.idMandante);
@@ -93,36 +93,42 @@ export function MatchesTab({
                 return (
                   <div
                     key={p.idJogo}
-                    className="rounded-2xl border border-emerald-500/20 bg-slate-900/85 p-3.5 space-y-2"
+                    className="rounded-2xl border border-emerald-500/20 bg-slate-900/85 p-3 sm:p-3.5 space-y-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                       <span className="inline-flex items-center gap-1">
-                        <Calendar className="h-3.5 w-3.5" />
+                        <Calendar className="h-3.5 w-3.5 shrink-0" />
                         {formatarDataBr(p.data)} {p.hora ? `• ${p.hora}` : ''}
                       </span>
                       {p.estadio && (
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="h-3.5 w-3.5" />
-                          {p.estadio}
+                        <span className="inline-flex items-center gap-1 truncate max-w-full">
+                          <MapPin className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{p.estadio}</span>
                         </span>
                       )}
                     </div>
 
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-                      <div className="flex items-center justify-end gap-2 min-w-0">
-                        <span className="truncate text-sm font-extrabold text-white text-right">
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 sm:gap-3">
+                      <div className="flex items-center justify-end gap-1.5 sm:gap-2 min-w-0">
+                        <span className="xs:hidden text-xs font-extrabold text-white">
+                          {mand?.sigla}
+                        </span>
+                        <span className="hidden xs:inline truncate text-xs sm:text-sm font-extrabold text-white text-right">
                           {mand?.nome}
                         </span>
                         <ClubBadge clube={mand} size="sm" />
                       </div>
 
-                      <div className="rounded-xl bg-black/50 px-3 py-1.5 text-base font-black text-amber-300 tabular-nums ring-1 ring-white/10">
+                      <div className="rounded-xl bg-black/50 px-2.5 sm:px-3 py-1 sm:py-1.5 text-sm sm:text-base font-black text-amber-300 tabular-nums ring-1 ring-white/10 whitespace-nowrap">
                         {p.golsMandante} × {p.golsVisitante}
                       </div>
 
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                         <ClubBadge clube={vis} size="sm" />
-                        <span className="truncate text-sm font-extrabold text-white">
+                        <span className="xs:hidden text-xs font-extrabold text-white">
+                          {vis?.sigla}
+                        </span>
+                        <span className="hidden xs:inline truncate text-xs sm:text-sm font-extrabold text-white">
                           {vis?.nome}
                         </span>
                       </div>
@@ -159,37 +165,43 @@ export function MatchesTab({
                 return (
                   <div
                     key={p.idJogo}
-                    className="rounded-2xl border border-white/10 bg-slate-900/80 p-3.5 space-y-2"
+                    className="rounded-2xl border border-white/10 bg-slate-900/80 p-3 sm:p-3.5 space-y-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                       <span className="inline-flex items-center gap-1">
-                        <Calendar className="h-3.5 w-3.5" />
+                        <Calendar className="h-3.5 w-3.5 shrink-0" />
                         {formatarDataBr(p.data)} {p.hora ? `• ${p.hora}` : ''}
                       </span>
                       {p.estadio && (
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="h-3.5 w-3.5" />
-                          {p.estadio}
+                        <span className="inline-flex items-center gap-1 truncate max-w-full">
+                          <MapPin className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{p.estadio}</span>
                         </span>
                       )}
                     </div>
 
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-                      <div className="flex items-center justify-end gap-2 min-w-0">
-                        <span className="truncate text-sm font-extrabold text-white text-right">
+                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 sm:gap-3">
+                      <div className="flex items-center justify-end gap-1.5 sm:gap-2 min-w-0">
+                        <span className="xs:hidden text-xs font-extrabold text-white">
+                          {mand?.sigla}
+                        </span>
+                        <span className="hidden xs:inline truncate text-xs sm:text-sm font-extrabold text-white text-right">
                           {mand?.nome}
                         </span>
                         <ClubBadge clube={mand} size="sm" />
                       </div>
 
-                      <div className="inline-flex items-center gap-1 rounded-xl bg-white/5 px-3 py-1.5 text-xs font-bold text-slate-400">
+                      <div className="inline-flex items-center gap-1 rounded-xl bg-white/5 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-slate-400 whitespace-nowrap">
                         <Lock className="h-3 w-3" />
                         vs
                       </div>
 
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                         <ClubBadge clube={vis} size="sm" />
-                        <span className="truncate text-sm font-extrabold text-white">
+                        <span className="xs:hidden text-xs font-extrabold text-white">
+                          {vis?.sigla}
+                        </span>
+                        <span className="hidden xs:inline truncate text-xs sm:text-sm font-extrabold text-white">
                           {vis?.nome}
                         </span>
                       </div>
@@ -201,9 +213,9 @@ export function MatchesTab({
       </div>
 
       {/* Classificação (sem spoiler — somente rodadas já reveladas) */}
-      <div className="lg:col-span-5">
-        <div className="rounded-2xl border border-white/10 bg-slate-900/85 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+      <div className="lg:col-span-5 2xl:col-span-4 lg:sticky lg:top-20">
+        <div className="rounded-2xl border border-white/10 bg-slate-900/85 p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-black text-white flex items-center gap-1.5">
               <Trophy className="h-4 w-4 text-amber-300" />
               Classificação
@@ -212,7 +224,7 @@ export function MatchesTab({
               <button
                 type="button"
                 onClick={() => setAbaTabela('2026')}
-                className={`rounded-md px-2.5 py-1 ${
+                className={`rounded-md px-2.5 py-1 whitespace-nowrap ${
                   abaTabela === '2026' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
                 }`}
               >
@@ -221,7 +233,7 @@ export function MatchesTab({
               <button
                 type="button"
                 onClick={() => setAbaTabela('2025')}
-                className={`rounded-md px-2.5 py-1 ${
+                className={`rounded-md px-2.5 py-1 whitespace-nowrap ${
                   abaTabela === '2025' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
                 }`}
               >

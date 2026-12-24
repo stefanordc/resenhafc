@@ -3,9 +3,10 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowRight,
+  Ban,
   CheckCircle2,
+  HeartPulse,
   Info,
-  Lock,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -28,6 +29,10 @@ import {
   type TecnicoCatalogo,
   type ValidacaoEscalacao,
 } from '../engine';
+import {
+  distribuirDefensoresNosSlots,
+  type RegistroIndisponibilidade,
+} from '../engine/editorHelpers';
 import { ClubBadge, PersonAvatar, PosicaoBadge } from './BrandMark';
 
 interface PitchViewProps {
@@ -48,8 +53,9 @@ interface PitchViewProps {
   precosTecnicos: Record<number, number>;
   clubesAtuaisJogadores: Record<number, number>;
   clubesAtuaisTecnicos: Record<number, number>;
+  indisponiveisPorJogador?: Record<number, RegistroIndisponibilidade>;
   onMudarFormacao: (f: FormacaoId) => void;
-  onAbrirMercadoPosicao: (pos: Posicao | 'TEC', modoReserva?: boolean, tetoPreco?: number) => void;
+  onAbrirMercadoPosicao: (pos: Posicao | 'LAT' | 'TEC', modoReserva?: boolean, tetoPreco?: number) => void;
   onRemoverTitular: (idJogador: number) => void;
   onRemoverReserva: (pos: Posicao) => void;
   onRemoverTecnico: () => void;
@@ -98,6 +104,7 @@ export function PitchView({
   precosTecnicos,
   clubesAtuaisJogadores,
   clubesAtuaisTecnicos,
+  indisponiveisPorJogador,
   onMudarFormacao,
   onAbrirMercadoPosicao,
   onRemoverTitular,
@@ -142,7 +149,6 @@ export function PitchView({
   ) => {
     e.preventDefault();
     setDragOverSlot(null);
-    if (confirmada) return;
     const tipo = e.dataTransfer.getData('text/resenha-tipo');
     const idNum = Number(e.dataTransfer.getData('text/resenha-id'));
     if (!idNum) return;
@@ -161,56 +167,55 @@ export function PitchView({
   return (
     <div className="space-y-4">
       {/* Barra superior de finanças e formação */}
-      <div className="rounded-2xl border border-emerald-500/20 bg-emerald-950/50 p-3.5 sm:p-4 backdrop-blur-sm">
-        <div className="grid grid-cols-3 gap-2 sm:gap-3">
-          <div className="rounded-xl bg-black/35 p-2.5 sm:p-3 border border-white/5">
-            <div className="text-[11px] uppercase tracking-wider text-emerald-300/75 font-semibold">
+      <div className="rounded-2xl border border-emerald-500/20 bg-emerald-950/50 p-3 sm:p-4 backdrop-blur-sm">
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
+          <div className="min-w-0 rounded-xl bg-black/35 p-2 sm:p-3 border border-white/5">
+            <div className="truncate text-[10px] sm:text-[11px] uppercase tracking-wider text-emerald-300/75 font-semibold">
+              Patrimônio
+            </div>
+            <div className="mt-0.5 truncate text-sm xs:text-base sm:text-xl font-black text-emerald-300 tabular-nums">
+              {formatCurrency(patrimonio, true)}
+            </div>
+          </div>
+
+          <div className="min-w-0 rounded-xl bg-black/35 p-2 sm:p-3 border border-white/5">
+            <div className="truncate text-[10px] sm:text-[11px] uppercase tracking-wider text-emerald-300/75 font-semibold">
+              Custo do time
+            </div>
+            <div className="mt-0.5 truncate text-sm xs:text-base sm:text-xl font-black text-white tabular-nums">
+              {formatCurrency(custoTotal, true)}
+            </div>
+          </div>
+
+          <div className="min-w-0 rounded-xl bg-black/35 p-2 sm:p-3 border border-white/5">
+            <div className="truncate text-[10px] sm:text-[11px] uppercase tracking-wider text-emerald-300/75 font-semibold">
               Saldo em caixa
             </div>
             <div
-              className={`mt-0.5 text-base sm:text-xl font-black tabular-nums ${
+              className={`mt-0.5 truncate text-sm xs:text-base sm:text-xl font-black tabular-nums ${
                 caixa < 0 ? 'text-rose-400' : 'text-amber-300'
               }`}
             >
               {formatCurrency(caixa, true)}
             </div>
           </div>
-
-          <div className="rounded-xl bg-black/35 p-2.5 sm:p-3 border border-white/5">
-            <div className="text-[11px] uppercase tracking-wider text-emerald-300/75 font-semibold">
-              Custo do time
-            </div>
-            <div className="mt-0.5 text-base sm:text-xl font-black text-white tabular-nums">
-              {formatCurrency(custoTotal, true)}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-black/35 p-2.5 sm:p-3 border border-white/5">
-            <div className="text-[11px] uppercase tracking-wider text-emerald-300/75 font-semibold">
-              Patrimônio
-            </div>
-            <div className="mt-0.5 text-base sm:text-xl font-black text-emerald-300 tabular-nums">
-              {formatCurrency(patrimonio, true)}
-            </div>
-          </div>
         </div>
 
         {/* Formação + ações rápidas */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-bold text-slate-300 mr-1">Formação:</span>
+        <div className="mt-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 max-w-full">
+            <span className="text-xs font-bold text-slate-300 mr-0.5 shrink-0">Formação:</span>
             {FORMACOES_LISTA.map((f) => {
               const ativo = escalacao.formacao === f;
               return (
                 <button
                   key={f}
                   type="button"
-                  disabled={confirmada}
                   onClick={() => onMudarFormacao(f)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-extrabold transition-transform active:scale-95 ${
+                  className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition-transform active:scale-95 ${
                     ativo
                       ? 'bg-amber-400 text-slate-950 shadow-sm'
-                      : 'bg-white/10 text-slate-200 hover:bg-white/20 disabled:opacity-40'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/20'
                   }`}
                 >
                   {f}
@@ -219,31 +224,29 @@ export function PitchView({
             })}
           </div>
 
-          {!confirmada && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onAutoEscalar}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/30 hover:bg-emerald-500/30 transition-transform active:scale-95"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Sugerir time
-              </button>
-              <button
-                type="button"
-                onClick={onLimparTime}
-                className="inline-flex items-center gap-1 rounded-lg bg-white/5 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 transition-colors"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Limpar
-              </button>
-            </div>
-          )}
+          <div className="flex items-center justify-end sm:justify-start gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onAutoEscalar}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/30 hover:bg-emerald-500/30 transition-transform active:scale-95"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Sugerir time
+            </button>
+            <button
+              type="button"
+              onClick={onLimparTime}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 transition-colors"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Limpar
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Campinho visto de cima */}
-      <div className="relative overflow-hidden rounded-3xl border-2 border-emerald-400/35 varzea-pitch p-3 sm:p-5 shadow-2xl">
+      <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl border-2 border-emerald-400/35 varzea-pitch p-2 xs:p-3 sm:p-5 3xl:p-6 shadow-2xl">
         {/* Marcações do gramado em giz */}
         <svg
           viewBox="0 0 400 560"
@@ -274,48 +277,61 @@ export function PitchView({
         </div>
 
         {/* Linhas táticas: ATA -> MEI -> DEF -> GOL */}
-        <div className="relative z-10 flex flex-col justify-between gap-4 sm:gap-5 py-1">
+        <div className="relative z-10 flex flex-col justify-between gap-3 xs:gap-4 sm:gap-5 3xl:gap-6 py-1">
           {linhasCampo.map((pos) => {
             const totalVagas = formacaoCfg.vagas[pos];
             const escalados = titularesPorPosicao[pos];
+            const slotsLinha: Array<number | undefined> =
+              pos === 'DEF'
+                ? distribuirDefensoresNosSlots(escalados, totalVagas, jogadoresPorId)
+                : Array.from({ length: totalVagas }, (_, i) => escalados[i]);
+            const linhaDensa = totalVagas >= 5;
+            const temLaterais = pos === 'DEF' && totalVagas >= 4;
             return (
               <div
                 key={pos}
                 onDragOver={(e) => {
-                  if (!confirmada) {
-                    e.preventDefault();
-                    setDragOverSlot(`tit-${pos}`);
-                  }
+                  e.preventDefault();
+                  setDragOverSlot(`tit-${pos}`);
                 }}
                 onDragLeave={() => setDragOverSlot(null)}
                 onDrop={(e) => handleDrop(e, 'titular', pos)}
-                className={`flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-2xl p-1.5 transition-transform ${
+                className={`flex items-stretch justify-center rounded-2xl p-1 sm:p-1.5 transition-transform ${
+                  linhaDensa ? 'gap-1 xs:gap-1.5 sm:gap-2.5' : 'gap-1.5 xs:gap-2 sm:gap-3'
+                } ${
                   dragOverSlot === `tit-${pos}`
                     ? 'bg-amber-400/20 ring-2 ring-amber-300/70'
                     : ''
                 }`}
               >
-                {Array.from({ length: totalVagas }).map((_, idx) => {
-                  const idJog = escalados[idx];
+                {slotsLinha.map((idJog, idx) => {
                   const jog = idJog !== undefined ? jogadoresPorId.get(idJog) : undefined;
+                  const ehVagaLateral = temLaterais && (idx === 0 || idx === totalVagas - 1);
+                  const larguraVaga = linhaDensa
+                    ? 'flex-1 min-w-0 max-w-[116px] sm:max-w-[126px] 3xl:max-w-[152px]'
+                    : totalVagas === 4
+                      ? 'flex-1 min-w-0 max-w-[114px] sm:max-w-[128px] 3xl:max-w-[154px]'
+                      : 'w-[clamp(76px,26vw,116px)] sm:w-[118px] 3xl:w-[148px]';
+
                   if (!jog) {
                     return (
                       <motion.button
                         key={`${pos}-vaga-${idx}`}
                         type="button"
-                        disabled={confirmada}
-                        whileHover={confirmada ? undefined : { scale: 1.04 }}
-                        whileTap={confirmada ? undefined : { scale: 0.96 }}
-                        onClick={() => onAbrirMercadoPosicao(pos, false)}
-                        className="group flex w-[84px] sm:w-[104px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-white/40 bg-black/35 px-2 py-3 text-center backdrop-blur-xs hover:border-amber-300 hover:bg-black/50 transition-colors"
+                        whileHover={{ scale: 1.04 }}
+                        whileTap={{ scale: 0.96 }}
+                        onClick={() => onAbrirMercadoPosicao(ehVagaLateral ? 'LAT' : pos, false)}
+                        className={`group flex ${larguraVaga} flex-col items-center justify-center rounded-xl sm:rounded-2xl border-2 border-dashed border-white/40 bg-black/35 px-1 sm:px-2 py-2.5 sm:py-3 text-center backdrop-blur-xs hover:border-amber-300 hover:bg-black/50 transition-colors`}
                       >
-                        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white group-hover:bg-amber-400 group-hover:text-slate-950 transition-colors">
-                          <Plus className="h-4 w-4" />
+                        <span className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/15 text-white group-hover:bg-amber-400 group-hover:text-slate-950 transition-colors">
+                          <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                         </span>
-                        <span className="mt-1.5 text-[11px] font-extrabold text-white">
-                          {pos}
+                        <span className="mt-1 sm:mt-1.5 text-[10px] sm:text-[11px] font-extrabold text-white">
+                          {ehVagaLateral ? 'LAT' : temLaterais ? 'ZAG' : pos}
                         </span>
-                        <span className="text-[10px] text-emerald-200/75">Escalar</span>
+                        <span className="hidden xs:inline text-[9px] sm:text-[10px] text-emerald-200/75">
+                          Escalar
+                        </span>
                       </motion.button>
                     );
                   }
@@ -332,49 +348,79 @@ export function PitchView({
                       initial={{ opacity: 0, scale: 0.92 }}
                       animate={{ opacity: 1, scale: 1 }}
                       transition={{ duration: 0.16 }}
-                      className="relative flex w-[92px] sm:w-[114px] flex-col items-center rounded-2xl bg-slate-950/90 p-2 text-center shadow-lg ring-1 ring-white/20 backdrop-blur-sm"
+                      className={`group/card relative flex ${larguraVaga} flex-col items-center rounded-xl sm:rounded-2xl bg-slate-950/90 p-1.5 sm:p-2 3xl:p-2.5 text-center shadow-lg ring-1 ring-white/20 backdrop-blur-sm`}
                     >
-                      {!confirmada && (
-                        <button
-                          type="button"
-                          onClick={() => onRemoverTitular(jog.id)}
-                          aria-label={`Remover ${jog.nome}`}
-                          className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white shadow hover:bg-rose-500 transition-transform active:scale-90"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => onRemoverTitular(jog.id)}
+                        aria-label={`Remover ${jog.nome}`}
+                        title={`Retirar ${jog.nome} da escalação`}
+                        className="absolute -right-1 -top-1 sm:-right-1.5 sm:-top-1.5 z-10 flex h-5 w-5 sm:h-5.5 sm:w-5.5 items-center justify-center rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-500 opacity-100 lg:opacity-0 lg:group-hover/card:opacity-100 focus-visible:opacity-100 transition-all active:scale-90 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => onAbrirFichaJogador(jog.id)}
-                        className="flex flex-col items-center w-full focus:outline-none"
+                        className="flex flex-col items-center w-full min-w-0 rounded-lg"
                       >
                         <PersonAvatar
                           nome={jog.nome}
                           urlFoto={jog.urlFoto}
                           clube={clube}
-                          size="md"
+                          size={linhaDensa ? 'xs' : 'sm'}
                         />
-                        <span className="mt-1.5 w-full truncate text-[11px] font-extrabold text-white">
+                        {indisponiveisPorJogador?.[jog.id] && (
+                          <span
+                            className={`mt-1 inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[8px] sm:text-[9px] font-black uppercase ${
+                              indisponiveisPorJogador[jog.id]!.status === 'suspenso'
+                                ? 'bg-amber-400 text-slate-950'
+                                : 'bg-rose-500 text-white'
+                            }`}
+                          >
+                            {indisponiveisPorJogador[jog.id]!.status === 'suspenso' ? (
+                              <Ban className="h-2.5 w-2.5" />
+                            ) : (
+                              <HeartPulse className="h-2.5 w-2.5" />
+                            )}
+                            {indisponiveisPorJogador[jog.id]!.status === 'suspenso'
+                              ? 'Suspenso'
+                              : 'Lesionado'}
+                          </span>
+                        )}
+                        <span
+                          className={`mt-1 sm:mt-1.5 w-full truncate font-extrabold text-white ${
+                            linhaDensa ? 'text-[9px] xs:text-[10px] sm:text-[11px]' : 'text-[10px] sm:text-[11px]'
+                          }`}
+                        >
                           {nomeCurto(jog.nome)}
                         </span>
-                        <span className="w-full truncate text-[9px] font-medium text-slate-300">
+                        <span
+                          className={`w-full truncate text-[8px] sm:text-[9px] font-medium text-slate-300 ${
+                            linhaDensa ? 'hidden xs:block' : 'block'
+                          }`}
+                        >
                           {clube?.nome}
                         </span>
                         {confronto && (
                           <span
                             title={`Próximo: ${confronto.mando === 'C' ? 'Casa vs' : 'Fora @'} ${confronto.adversario.nome}`}
-                            className="w-full truncate text-[9px] font-bold text-amber-200/90"
+                            className={`w-full truncate text-[8px] sm:text-[9px] font-bold text-amber-200/90 ${
+                              linhaDensa ? 'hidden sm:block' : 'block'
+                            }`}
                           >
-                            {confronto.mando === 'C' ? 'vs' : '@'} {confronto.adversario.nome} ({confronto.mando})
+                            {confronto.mando === 'C' ? 'vs' : '@'} {confronto.adversario.sigla} ({confronto.mando})
                           </span>
                         )}
-                        <div className="mt-0.5 flex items-center gap-1 text-[10px] tabular-nums">
+                        <div className="mt-0.5 flex items-center justify-center gap-1 text-[9px] sm:text-[10px] tabular-nums max-w-full">
                           <span className="font-bold text-amber-300">
                             {preco.toFixed(2).replace('.', ',')}
                           </span>
-                          <span className="text-slate-400">•</span>
-                          <span className="text-emerald-300/90" title="Meta para valorizar">
+                          <span className="hidden sm:inline text-slate-400">•</span>
+                          <span
+                            className="hidden sm:inline text-emerald-300/90"
+                            title="Meta para valorizar"
+                          >
                             M {meta.toFixed(1).replace('.', ',')}
                           </span>
                         </div>
@@ -390,14 +436,12 @@ export function PitchView({
         {/* Área técnica (Técnico) na lateral inferior */}
         <div
           onDragOver={(e) => {
-            if (!confirmada) {
-              e.preventDefault();
-              setDragOverSlot('tecnico');
-            }
+            e.preventDefault();
+            setDragOverSlot('tecnico');
           }}
           onDragLeave={() => setDragOverSlot(null)}
           onDrop={(e) => handleDrop(e, 'tecnico')}
-          className={`relative z-10 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-white/20 bg-black/45 p-2.5 sm:p-3 backdrop-blur-sm ${
+          className={`relative z-10 mt-3 sm:mt-4 flex flex-col xs:flex-row xs:items-center justify-between gap-2.5 sm:gap-3 rounded-2xl border border-white/20 bg-black/45 p-2.5 sm:p-3 backdrop-blur-sm ${
             dragOverSlot === 'tecnico' ? 'ring-2 ring-amber-300' : ''
           }`}
         >
@@ -447,26 +491,24 @@ export function PitchView({
             )}
           </div>
 
-          {!confirmada && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              {tecEscalado && (
-                <button
-                  type="button"
-                  onClick={onRemoverTecnico}
-                  className="rounded-lg bg-rose-500/20 px-2 py-1 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
-                >
-                  Remover
-                </button>
-              )}
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
+            {tecEscalado && (
               <button
                 type="button"
-                onClick={() => onAbrirMercadoPosicao('TEC', false)}
-                className="rounded-lg bg-purple-500/30 px-2.5 py-1 text-xs font-bold text-purple-100 ring-1 ring-purple-400/40 hover:bg-purple-500/40"
+                onClick={onRemoverTecnico}
+                className="rounded-lg bg-rose-500/20 px-2.5 py-1.5 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
               >
-                {tecEscalado ? 'Trocar' : 'Escolher'}
+                Remover
               </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => onAbrirMercadoPosicao('TEC', false)}
+              className="rounded-lg bg-purple-500/30 px-3 py-1.5 text-xs font-bold text-purple-100 ring-1 ring-purple-400/40 hover:bg-purple-500/40"
+            >
+              {tecEscalado ? 'Trocar' : 'Escolher'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -484,7 +526,7 @@ export function PitchView({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
           {POSICOES_ORDEM.map((pos) => {
             const idRes = escalacao.reservas[pos];
             const resJog = idRes !== undefined ? jogadoresPorId.get(idRes) : undefined;
@@ -494,14 +536,12 @@ export function PitchView({
               <div
                 key={`res-${pos}`}
                 onDragOver={(e) => {
-                  if (!confirmada) {
-                    e.preventDefault();
-                    setDragOverSlot(`res-${pos}`);
-                  }
+                  e.preventDefault();
+                  setDragOverSlot(`res-${pos}`);
                 }}
                 onDragLeave={() => setDragOverSlot(null)}
                 onDrop={(e) => handleDrop(e, 'reserva', pos)}
-                className={`relative rounded-xl border p-2.5 transition-colors ${
+                className={`group/res relative rounded-xl border p-2.5 transition-colors ${
                   dragOverSlot === `res-${pos}`
                     ? 'border-amber-300 bg-amber-400/15'
                     : 'border-white/10 bg-black/30'
@@ -543,21 +583,20 @@ export function PitchView({
                         </div>
                       </div>
                     </button>
-                    {!confirmada && (
-                      <button
-                        type="button"
-                        onClick={() => onRemoverReserva(pos)}
-                        aria-label={`Remover reserva ${POSICAO_ROTULO[pos]}`}
-                        className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onRemoverReserva(pos)}
+                      aria-label={`Remover reserva ${POSICAO_ROTULO[pos]}`}
+                      title={`Retirar ${resJog.nome} do banco`}
+                      className="absolute -right-1.5 -top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-500 opacity-100 lg:opacity-0 lg:group-hover/res:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
                   </div>
                 ) : (
                   <button
                     type="button"
-                    disabled={confirmada || teto === undefined}
+                    disabled={teto === undefined}
                     onClick={() => onAbrirMercadoPosicao(pos, true, teto)}
                     className="w-full rounded-lg border border-dashed border-white/15 py-2 text-xs font-semibold text-slate-300 hover:border-emerald-400 hover:text-emerald-200 disabled:opacity-40 transition-colors"
                   >
@@ -627,12 +666,12 @@ export function PitchView({
           ) : (
             <>
               <div className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500/15 px-4 py-3 text-sm font-bold text-emerald-300 ring-1 ring-emerald-400/35">
-                <Lock className="h-4 w-4" />
-                Escalação confirmada e travada!
+                <CheckCircle2 className="h-4 w-4" />
+                Escalação salva! Você ainda pode editar antes de avançar.
               </div>
               <motion.button
                 type="button"
-                disabled={carregandoAvanco}
+                disabled={carregandoAvanco || !validacao.valida}
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.97 }}
                 onClick={onAvancarRodada}
@@ -646,7 +685,7 @@ export function PitchView({
         </div>
       </div>
 
-      {/* Modal de confirmação antes de travar */}
+      {/* Modal de confirmação antes de salvar */}
       <AnimatePresence>
         {modalConfirmar && (
           <motion.div
@@ -659,7 +698,7 @@ export function PitchView({
               initial={{ opacity: 0, scale: 0.92, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: 8 }}
-              className="w-full max-w-md rounded-2xl border border-emerald-500/30 bg-slate-900 p-5 shadow-2xl space-y-4"
+              className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-emerald-500/30 bg-slate-900 p-4 sm:p-5 shadow-2xl space-y-4"
             >
               <div className="flex items-start gap-3">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300">
@@ -670,7 +709,7 @@ export function PitchView({
                     Confirmar escalação da Rodada {rodadaAtual}?
                   </h3>
                   <p className="mt-1 text-sm text-slate-300">
-                    Depois de confirmar, não dá para mudar titulares, técnico nem reservas nesta rodada. Em seguida você poderá clicar em <strong>Avançar</strong> para ver os placares e a pontuação.
+                    Sua escalação ficará salva para a Rodada {rodadaAtual}. Você ainda poderá editar titulares, técnico ou reservas a qualquer momento antes de clicar em <strong>Avançar</strong>.
                   </p>
                 </div>
               </div>
@@ -696,7 +735,7 @@ export function PitchView({
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex flex-col-reverse xs:flex-row items-stretch xs:items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setModalConfirmar(false)}
@@ -710,7 +749,7 @@ export function PitchView({
                     setModalConfirmar(false);
                     onConfirmarEscalacao();
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-black text-slate-950 hover:bg-emerald-400"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-black text-slate-950 hover:bg-emerald-400"
                 >
                   <CheckCircle2 className="h-4 w-4" />
                   Confirmar mesmo assim

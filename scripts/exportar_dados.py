@@ -59,23 +59,31 @@ MAPA_POSICAO = {
 
 PRIORIDADE_POSICAO = {"GOL": 0, "DEF": 1, "MEI": 2, "ATA": 3}
 
-SCORING = {
-    "gol": 10,
-    "assistencia": 5,
-    "trave": 3,
-    "no_gol": 2,
-    "fora": 1,
-    "desarme": 2,
-    "sg_11": 5,
-    "sg_1_10": 2,
-    "def_simples": 1,
-    "def_dificil": 3,
-    "pen_def": 10,
-    "gol_sofrido_gol": -1,
-    "pen_perdido": -5,
-    "gol_contra": -4,
-    "amarelo": -2,
-    "vermelho": -5,
+SCORING: dict[str, float] = {
+    "gol": 10.0,
+    "assistencia": 5.0,
+    "trave": 3.0,
+    "no_gol": 1.0,
+    "fora": 0.5,
+    "falta_sofrida": 0.5,
+    "pen_sofrido": 1.0,
+    "desarme": 1.5,
+    "sg_11": 5.0,
+    "sg_1_10": 2.0,
+    "def_simples": 1.0,
+    "def_dificil": 3.0,
+    "pen_def": 10.0,
+    "gol_sofrido_gol": -1.0,
+    "pen_perdido_fora": -5.0,
+    "pen_perdido_defendido": -3.0,
+    "pen_perdido_trave": -4.0,
+    "impedimento": -0.1,
+    "gol_contra": -3.0,
+    "amarelo": -1.0,
+    "vermelho": -5.0,
+    "falta_cometida": -0.3,
+    "pen_cometido": -2.0,
+    "passe_errado": -0.1,
 }
 
 
@@ -88,7 +96,11 @@ def round4(v: float) -> float:
 
 
 def carregar_env() -> None:
-    candidatos = [APP_ROOT / ".env", REPO_ROOT / "futebol_dados" / ".env"]
+    candidatos = [
+        APP_ROOT / ".env",
+        REPO_ROOT / "futebol_dados" / ".env",
+        REPO_ROOT / "jogos_ogol" / ".env",
+    ]
     for env_path in candidatos:
         if not env_path.is_file():
             continue
@@ -98,7 +110,8 @@ def carregar_env() -> None:
                 continue
             k, v = linha.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-        break
+        if os.environ.get("MOTHERDUCK_TOKEN"):
+            break
 
 
 def extrair_rodada(fase_rodada: str | None) -> int:
@@ -116,7 +129,7 @@ def calcular_pontos_jogador(stats: dict[str, Any]) -> dict[str, Any]:
     pos = stats["posicao"]
     itens: list[dict[str, Any]] = []
 
-    def add(chave: str, rotulo: str, qtd: int, unit: int) -> None:
+    def add(chave: str, rotulo: str, qtd: int, unit: float) -> None:
         if qtd <= 0:
             return
         itens.append(
@@ -134,11 +147,13 @@ def calcular_pontos_jogador(stats: dict[str, Any]) -> dict[str, Any]:
     add("trave", "Finalização na trave", int(stats["finalizacoesTrave"]), SCORING["trave"])
     add(
         "finalizacao_gol",
-        "Finalização no gol (defendida)",
+        "Finalização defendida",
         int(stats["finalizacoesNoGolNaoEntrou"]),
         SCORING["no_gol"],
     )
     add("finalizacao_fora", "Finalização para fora", int(stats["finalizacoesFora"]), SCORING["fora"])
+    add("falta_sofrida", "Falta sofrida", int(stats.get("faltasSofridas", 0)), SCORING["falta_sofrida"])
+    add("penalti_sofrido", "Pênalti sofrido", int(stats.get("penaltisSofridos", 0)), SCORING["pen_sofrido"])
     add("desarme", "Desarme", int(stats["desarmes"]), SCORING["desarme"])
 
     if pos in ("GOL", "DEF") and int(stats["golsSofridos"]) == 0:
@@ -154,12 +169,39 @@ def calcular_pontos_jogador(stats: dict[str, Any]) -> dict[str, Any]:
         def_sim = max(0, def_nao_pen - def_dif)
 
         add("penalti_defendido", "Pênalti defendido", pen_def, SCORING["pen_def"])
-        add("defesa_dificil", "Defesa difícil", def_dif, SCORING["def_dificil"])
-        add("defesa_simples", "Defesa simples", def_sim, SCORING["def_simples"])
+        add("defesa_dificil", "Grande defesa", def_dif, SCORING["def_dificil"])
+        add("defesa_simples", "Defesa", def_sim, SCORING["def_simples"])
         add("gol_sofrido", "Gol sofrido", int(stats["golsSofridos"]), SCORING["gol_sofrido_gol"])
 
-    add("penalti_perdido", "Pênalti perdido", int(stats["penaltisPerdidos"]), SCORING["pen_perdido"])
+    pen_fora = max(0, int(stats.get("penaltisPerdidosFora", 0)))
+    pen_def_perd = max(0, int(stats.get("penaltisPerdidosDefendido", 0)))
+    pen_trave = max(0, int(stats.get("penaltisPerdidosTrave", 0)))
+    pen_rest = max(0, int(stats.get("penaltisPerdidos", 0)) - (pen_fora + pen_def_perd + pen_trave))
+
+    add(
+        "penalti_perdido_fora",
+        "Pênalti perdido (para fora)",
+        pen_fora + pen_rest,
+        SCORING["pen_perdido_fora"],
+    )
+    add(
+        "penalti_perdido_defendido",
+        "Pênalti perdido (defendido)",
+        pen_def_perd,
+        SCORING["pen_perdido_defendido"],
+    )
+    add(
+        "penalti_perdido_trave",
+        "Pênalti perdido (na trave)",
+        pen_trave,
+        SCORING["pen_perdido_trave"],
+    )
+
+    add("impedimento", "Impedimento", int(stats.get("impedimentos", 0)), SCORING["impedimento"])
     add("gol_contra", "Gol contra", int(stats["golsContra"]), SCORING["gol_contra"])
+    add("falta_cometida", "Falta cometida", int(stats.get("faltasCometidas", 0)), SCORING["falta_cometida"])
+    add("penalti_cometido", "Pênalti cometido", int(stats.get("penaltisCometidos", 0)), SCORING["pen_cometido"])
+    add("passe_errado", "Passe errado", int(stats.get("passesErrados", 0)), SCORING["passe_errado"])
 
     if int(stats["cartoesVermelhos"]) > 0:
         add("cartao_vermelho", "Cartão vermelho", 1, SCORING["vermelho"])
@@ -349,6 +391,18 @@ def main() -> None:
     except Exception:
         pass
 
+    # Edições customizadas de técnicos (resenha_fc_tecnicos), se existir
+    edicoes_tec_custom: dict[int, str] = {}
+    try:
+        edt_rows = con.execute(
+            "SELECT id_tecnico, nome_exibicao FROM resenha_fc_tecnicos"
+        ).fetchall()
+        for er in edt_rows:
+            if er[1] and str(er[1]).strip():
+                edicoes_tec_custom[int(er[0])] = str(er[1]).strip()
+    except Exception:
+        pass
+
     # 1. Jogos Série A e B (2015..2026) — inclui 2015..2025 para tabelas de referência e histórico
     print("[2/6] Consultando jogos do Brasileirão (Série A e Série B, 2015–2026)...")
     jogos_rows = con.execute(
@@ -403,21 +457,31 @@ def main() -> None:
     fin_agg_rows = con.execute(
         """
         SELECT id_jogo, id_jogador,
-               SUM(CASE WHEN desfecho = 'Na trave' AND COALESCE(situacao, '') != 'Pênalti' THEN 1 ELSE 0 END) AS trave,
+               SUM(CASE WHEN desfecho = 'Na trave' THEN 1 ELSE 0 END) AS trave,
                SUM(CASE WHEN desfecho IN ('Defendido pelo goleiro', 'blocked-off-line') AND COALESCE(situacao, '') != 'Pênalti' THEN 1 ELSE 0 END) AS no_gol,
-               SUM(CASE WHEN desfecho = 'Para fora' AND COALESCE(situacao, '') != 'Pênalti' THEN 1 ELSE 0 END) AS fora
+               SUM(CASE WHEN desfecho = 'Para fora' AND COALESCE(situacao, '') != 'Pênalti' THEN 1 ELSE 0 END) AS fora,
+               SUM(CASE WHEN situacao = 'Pênalti' AND desfecho = 'Para fora' THEN 1 ELSE 0 END) AS pen_fora,
+               SUM(CASE WHEN situacao = 'Pênalti' AND desfecho = 'Defendido pelo goleiro' THEN 1 ELSE 0 END) AS pen_def,
+               SUM(CASE WHEN situacao = 'Pênalti' AND desfecho = 'Na trave' THEN 1 ELSE 0 END) AS pen_trave
         FROM finalizacoes
         WHERE campeonato IN ('Brasileiro', 'Brasileiro B')
           AND TRY_CAST(temporada AS INT) BETWEEN 2016 AND 2026
         GROUP BY 1, 2
         """
     ).fetchall()
-    fin_por_jogo_jog: dict[tuple[int, int], tuple[int, int, int]] = {}
+    fin_por_jogo_jog: dict[tuple[int, int], tuple[int, int, int, int, int, int]] = {}
     jogos_com_fin: set[int] = set()
     for r in fin_agg_rows:
         id_j, id_jog = int(r[0]), int(r[1])
         jogos_com_fin.add(id_j)
-        fin_por_jogo_jog[(id_j, id_jog)] = (int(r[2]), int(r[3]), int(r[4]))
+        fin_por_jogo_jog[(id_j, id_jog)] = (
+            int(r[2]),
+            int(r[3]),
+            int(r[4]),
+            int(r[5]),
+            int(r[6]),
+            int(r[7]),
+        )
 
     gols_2026_rows = con.execute(
         """
@@ -487,7 +551,13 @@ def main() -> None:
                COALESCE(defesas_goleiro, 0),
                COALESCE(penaltis_defendidos, 0),
                COALESCE(penaltis_perdidos, 0),
-               COALESCE(gols_contra, 0)
+               COALESCE(gols_contra, 0),
+               COALESCE(faltas_sofridas, 0),
+               COALESCE(penaltis_sofridos, 0),
+               COALESCE(impedimentos, 0),
+               COALESCE(faltas_cometidas, 0),
+               COALESCE(penaltis_cometidos, 0),
+               GREATEST(0, COALESCE(total_passes, 0) - COALESCE(passes_certos, 0))
         FROM estatisticas_jogadores
         WHERE campeonato IN ('Brasileiro', 'Brasileiro B')
           AND TRY_CAST(temporada AS INT) BETWEEN 2016 AND 2026
@@ -562,7 +632,15 @@ def main() -> None:
         id_clube = int(r[3])
         id_jog = int(r[4])
         pos_partida = MAPA_POSICAO.get(str(r[6]), "MEI")
-        pos_usada = posicao_fixa[id_jog] if (div == "A" and temp == 2026) else pos_partida
+        if div == "A" and temp == 2026:
+            ed_pos_custom = edicoes_custom.get(id_jog, (None, None))[1]
+            pos_usada = (
+                "DEF"
+                if ed_pos_custom in ("LAT", "ZAG")
+                else ("MEI" if ed_pos_custom == "VOL" else (ed_pos_custom or posicao_fixa.get(id_jog, pos_partida)))
+            )
+        else:
+            pos_usada = pos_partida
         titular = str(r[7]) == "Sim"
         minutos = int(r[8])
         gols = int(r[9])
@@ -576,13 +654,22 @@ def main() -> None:
         pen_def = int(r[17])
         pen_perd = int(r[18])
         gols_contra = int(r[19])
+        faltas_sofridas = int(r[20])
+        penaltis_sofridos = int(r[21])
+        impedimentos = int(r[22])
+        faltas_cometidas = int(r[23])
+        penaltis_cometidos = int(r[24])
+        passes_errados = int(r[25])
 
         if id_jogo in jogos_com_fin:
-            trave, no_gol, fora = fin_por_jogo_jog.get((id_jogo, id_jog), (0, 0, 0))
+            trave, no_gol, fora, pen_fora, pen_def_perd, pen_trave = fin_por_jogo_jog.get(
+                (id_jogo, id_jog), (0, 0, 0, 0, 0, 0)
+            )
         else:
             no_gol = max(0, fin_no_gol_ej - gols)
             trave = bolas_trave_ej
             fora = max(0, fin_fora_ej - trave)
+            pen_fora, pen_def_perd, pen_trave = pen_perd, 0, 0
 
         def_dif = 0
         if pos_usada == "GOL" and gk_escolhido.get((id_jogo, id_clube)) == id_jog:
@@ -603,15 +690,24 @@ def main() -> None:
             "finalizacoesTrave": trave,
             "finalizacoesNoGolNaoEntrou": no_gol,
             "finalizacoesFora": fora,
+            "faltasSofridas": faltas_sofridas,
+            "penaltisSofridos": penaltis_sofridos,
             "desarmes": desarmes,
             "golsSofridos": gols_sofridos,
             "defesasTotais": defesas_totais,
             "defesasDificeis": def_dif,
             "penaltisDefendidos": pen_def,
             "penaltisPerdidos": pen_perd,
+            "penaltisPerdidosFora": pen_fora,
+            "penaltisPerdidosDefendido": pen_def_perd,
+            "penaltisPerdidosTrave": pen_trave,
+            "impedimentos": impedimentos,
             "golsContra": gols_contra,
             "cartoesAmarelos": 0,
             "cartoesVermelhos": 0,
+            "faltasCometidas": faltas_cometidas,
+            "penaltisCometidos": penaltis_cometidos,
+            "passesErrados": passes_errados,
         }
         res_pts = calcular_pontos_jogador(stats)
 
@@ -866,27 +962,49 @@ def main() -> None:
     # (evitando inflação de preços ao longo das 38 rodadas, validado no simulador).
     k_calibrado = round4(media_pts_2025 / preco_medio_2025_ponderado)
 
-    # Identifica clube inicial de cada jogador/técnico em 2026 e transferências reveladas por rodada
+    # Identifica clube inicial de cada jogador/técnico em 2026 e transferências reveladas por rodada.
+    # A transferência é registrada no JSON da rodada `rod - 1` (encerramento da rodada anterior),
+    # para que ao avançar para a rodada `rod` o jogador/técnico já apareça no novo clube.
     clube_inicial_jog: dict[int, int] = {}
+    clubes_temporada_jog: dict[int, list[int]] = {}
     transf_por_rodada: dict[int, list[dict[str, int]]] = defaultdict(list)
     for id_jog, lista_rc in clubes_jog_2026_por_rodada.items():
         lista_rc.sort(key=lambda x: x[0])
         clube_atual = lista_rc[0][1]
         clube_inicial_jog[id_jog] = clube_atual
+        clubes_vistos: list[int] = []
+        for rod, cid in lista_rc:
+            st_rod = stats_2026_por_rodada.get(rod, {}).get(id_jog)
+            if (not st_rod or int(st_rod.get("minutosJogados", 0)) > 0) and cid not in clubes_vistos:
+                clubes_vistos.append(cid)
+        clubes_temporada_jog[id_jog] = clubes_vistos or [clube_atual]
         for rod, cid in lista_rc[1:]:
             if cid != clube_atual:
-                transf_por_rodada[rod].append({"idJogador": id_jog, "novoIdClube": cid})
+                rod_aplicacao = max(1, rod - 1)
+                transf_por_rodada[rod_aplicacao].append({"idJogador": id_jog, "novoIdClube": cid})
                 clube_atual = cid
 
     clube_inicial_tec: dict[int, int] = {}
+    clubes_temporada_tec: dict[int, list[int]] = {}
+    rodadas_ativas_tec: dict[int, list[int]] = {}
     transf_tec_por_rodada: dict[int, list[dict[str, int]]] = defaultdict(list)
     for id_tec, lista_rc in clubes_tec_2026_por_rodada.items():
         lista_rc.sort(key=lambda x: x[0])
         clube_atual = lista_rc[0][1]
         clube_inicial_tec[id_tec] = clube_atual
+        clubes_vistos_t: list[int] = []
+        rodadas_vistas_t: list[int] = []
+        for rod, cid in lista_rc:
+            if cid not in clubes_vistos_t:
+                clubes_vistos_t.append(cid)
+            if rod not in rodadas_vistas_t:
+                rodadas_vistas_t.append(rod)
+        clubes_temporada_tec[id_tec] = clubes_vistos_t or [clube_atual]
+        rodadas_ativas_tec[id_tec] = rodadas_vistas_t
         for rod, cid in lista_rc[1:]:
             if cid != clube_atual:
-                transf_tec_por_rodada[rod].append({"idTecnico": id_tec, "novoIdClube": cid})
+                rod_aplicacao = max(1, rod - 1)
+                transf_tec_por_rodada[rod_aplicacao].append({"idTecnico": id_tec, "novoIdClube": cid})
                 clube_atual = cid
 
     # Monta lista de clubes 2026 usando nome e escudo da tabela clubes
@@ -926,7 +1044,11 @@ def main() -> None:
         pos_original = posicao_fixa[id_jog]
         ed_nome, ed_pos = edicoes_custom.get(id_jog, (None, None))
         pos_detalhada = ed_pos or pos_original
-        pos_efetiva = "DEF" if pos_detalhada in ("LAT", "ZAG") else pos_detalhada
+        pos_efetiva = (
+            "DEF"
+            if pos_detalhada in ("LAT", "ZAG")
+            else ("MEI" if pos_detalhada == "VOL" else pos_detalhada)
+        )
         jogadores_catalogo.append(
             {
                 "id": id_jog,
@@ -936,6 +1058,7 @@ def main() -> None:
                 "posicaoOriginal": pos_original,
                 "posicaoDetalhada": pos_detalhada,
                 "idClubeInicial": clube_inicial_jog[id_jog],
+                "clubesTemporada": clubes_temporada_jog.get(id_jog, [clube_inicial_jog[id_jog]]),
                 "urlFoto": foto_jogador_map.get(
                     id_jog, f"https://img.sofascore.com/api/v1/player/{id_jog}/image"
                 ),
@@ -958,11 +1081,15 @@ def main() -> None:
             if eid == id_tec
         ]
         hist_lista.sort(key=lambda x: (-x["temporada"], x["divisao"]))
+        nome_tec_orig = nome_tecnico_map[id_tec]
         tecnicos_catalogo.append(
             {
                 "id": id_tec,
-                "nome": nome_tecnico_map[id_tec],
+                "nome": edicoes_tec_custom.get(id_tec) or nome_tec_orig,
+                "nomeOriginal": nome_tec_orig,
                 "idClubeInicial": clube_inicial_tec[id_tec],
+                "clubesTemporada": clubes_temporada_tec.get(id_tec, [clube_inicial_tec[id_tec]]),
+                "rodadasAtivas": rodadas_ativas_tec.get(id_tec, []),
                 "urlFoto": f"https://img.sofascore.com/api/v1/manager/{id_tec}/image",
                 "precoInicial": preco_ini,
                 "origemPreco": origem_preco,

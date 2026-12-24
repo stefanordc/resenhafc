@@ -1,17 +1,24 @@
 """
-API local segura para edição de nome e posição dos jogadores na tabela
-dedicada `resenha_fc_jogadores` no MotherDuck.
+API local segura para persistência de dados do Resenha FC no MotherDuck.
 
 Segurança:
 - O token MOTHERDUCK_TOKEN permanece somente no servidor local (.env).
-- Modifica EXCLUSIVAMENTE a tabela `resenha_fc_jogadores` (nunca altera tabelas
-  originais do banco como `jogadores`, `jogos` ou `estatisticas_jogadores`).
-- Sincroniza automaticamente `public/data/bootstrap.json` a cada edição.
+- Modifica EXCLUSIVAMENTE tabelas dedicadas `resenha_fc_*`:
+  - `resenha_fc_jogadores` (edições de nome e posição)
+  - `resenha_fc_pontuacoes_rodada` (comparativo anônimo da comunidade)
+  - `resenha_fc_escalacoes` (histórico estruturado de escalações por rodada)
+  - `resenha_fc_progresso` (estado completo da temporada por perfil)
+- Nunca altera tabelas originais do banco como `jogadores`, `jogos` ou `estatisticas_jogadores`.
+- Sincroniza automaticamente `public/data/bootstrap.json` a cada edição de jogador.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,18 +26,27 @@ from typing import Any
 
 import duckdb
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 APP_ROOT = SCRIPT_DIR.parent
 BOOTSTRAP_PATH = APP_ROOT / "public" / "data" / "bootstrap.json"
 
-POSICOES_VALIDAS = {"GOL", "DEF", "LAT", "ZAG", "MEI", "ATA"}
+POSICOES_VALIDAS = {"GOL", "DEF", "LAT", "ZAG", "VOL", "MEI", "ATA"}
+STATUS_ESCALACAO_VALIDOS = {"rascunho", "confirmada", "concluida"}
+STATUS_DISPONIBILIDADE_VALIDOS = {"disponivel", "suspenso", "lesionado"}
+USUARIO_RE = re.compile(r"^[a-zA-Z0-9_-]{1,60}$")
+ADMIN_EMAIL = "stefanobrunofaria@gmail.com"
 
 
 def carregar_env() -> None:
-    candidatos = [APP_ROOT / ".env", APP_ROOT.parent / "futebol_dados" / ".env"]
+    candidatos = [
+        APP_ROOT / ".env",
+        APP_ROOT.parent / "futebol_dados" / ".env",
+        APP_ROOT.parent / "jogos_ogol" / ".env",
+    ]
     for env_path in candidatos:
         if not env_path.is_file():
             continue
@@ -40,12 +56,22 @@ def carregar_env() -> None:
                 continue
             k, v = linha.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-        break
+        if os.environ.get("MOTHERDUCK_TOKEN"):
+            break
+
+
+def normalizar_usuario_id(raw: str | None) -> str:
+    limpo = (raw or "principal").strip().lower()
+    limpo = re.sub(r"\s+", "_", limpo)
+    limpo = re.sub(r"[^a-z0-9_-]", "", limpo)[:60]
+    return limpo or "principal"
 
 
 def posicao_jogo_para_exibicao(pos_det: str) -> str:
     if pos_det in ("LAT", "ZAG"):
         return "DEF"
+    if pos_det == "VOL":
+        return "MEI"
     if pos_det in ("GOL", "DEF", "MEI", "ATA"):
         return pos_det
     return "MEI"
@@ -76,12 +102,187 @@ def get_con() -> duckdb.DuckDBPyConnection:
         )
         con.execute(
             """
+            CREATE TABLE IF NOT EXISTS resenha_fc_tecnicos (
+                id_tecnico BIGINT PRIMARY KEY,
+                nome_exibicao VARCHAR,
+                atualizado_em TIMESTAMP
+            )
+            """
+        )
+        con.execute(
+            """
             CREATE TABLE IF NOT EXISTS resenha_fc_pontuacoes_rodada (
                 id_registro VARCHAR PRIMARY KEY,
                 rodada INTEGER,
                 pontos DOUBLE,
                 patrimonio DOUBLE,
                 criado_em TIMESTAMP
+            )
+            """
+        )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resenha_fc_escalacoes (
+                id_registro VARCHAR PRIMARY KEY,
+                usuario_id VARCHAR,
+                temporada INTEGER,
+                rodada INTEGER,
+                status VARCHAR,
+                formacao VARCHAR,
+                titulares_json VARCHAR,
+                titulares_nomes_json VARCHAR,
+                reservas_json VARCHAR,
+                id_tecnico BIGINT,
+                nome_tecnico VARCHAR,
+                custo_total DOUBLE,
+                caixa DOUBLE,
+                patrimonio DOUBLE,
+                pontos_total DOUBLE,
+                pontos_tecnico DOUBLE,
+                atualizado_em TIMESTAMP
+            )
+            """
+        )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resenha_fc_progresso (
+                usuario_id VARCHAR PRIMARY KEY,
+                temporada INTEGER,
+                rodada_atual INTEGER,
+                confirmada_rodada_atual BOOLEAN,
+                caixa DOUBLE,
+                patrimonio DOUBLE,
+                pontos_acumulados DOUBLE,
+                estado_json VARCHAR,
+                atualizado_em TIMESTAMP
+            )
+            """
+        )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resenha_fc_disponibilidade (
+                id_registro VARCHAR PRIMARY KEY,
+                temporada INTEGER,
+                rodada INTEGER,
+                id_jogador BIGINT,
+                status VARCHAR,
+                motivo VARCHAR,
+                atualizado_em TIMESTAMP
+            )
+            """
+        )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resenha_fc_usuarios (
+                usuario_id VARCHAR PRIMARY KEY,
+                nome VARCHAR NOT NULL,
+                email VARCHAR NOT NULL,
+                data_nascimento VARCHAR,
+                clube_coracao VARCHAR,
+                whatsapp VARCHAR,
+                senha_hash VARCHAR NOT NULL,
+                foto_url VARCHAR,
+                nome_time VARCHAR,
+                sigla_time VARCHAR,
+                escudo_cor_primaria VARCHAR,
+                escudo_cor_secundaria VARCHAR,
+                escudo_url VARCHAR,
+                is_admin BOOLEAN DEFAULT FALSE,
+                primeiro_acesso BOOLEAN DEFAULT FALSE,
+                criado_em TIMESTAMP,
+                atualizado_em TIMESTAMP
+            )
+            """
+        )
+        # Migração idempotente caso a tabela já exista de versões anteriores
+        for col_sql in [
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS foto_url VARCHAR",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS nome_time VARCHAR",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS sigla_time VARCHAR",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_cor_primaria VARCHAR",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_cor_secundaria VARCHAR",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_url VARCHAR",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS primeiro_acesso BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS auth_provider VARCHAR DEFAULT 'local'",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS google_sub VARCHAR",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS time_criado BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_formato VARCHAR DEFAULT 'listrada_vertical'",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_modelo INTEGER DEFAULT 1",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_primaria VARCHAR DEFAULT '#16A34A'",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_secundaria VARCHAR DEFAULT '#EAB308'",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_gola VARCHAR DEFAULT '#EAB308'",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_calcao VARCHAR DEFAULT '#16A34A'",
+            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS patrocinador_id VARCHAR DEFAULT 'nenhum'",
+        ]:
+            con.execute(col_sql)
+
+        # Garante a conta administradora padrão com definição de senha no primeiro acesso
+        admin_existe = con.execute(
+            "SELECT usuario_id FROM resenha_fc_usuarios WHERE LOWER(email) = ?",
+            [ADMIN_EMAIL],
+        ).fetchone()
+        if not admin_existe:
+            agora_seed = datetime.now(timezone.utc).replace(tzinfo=None)
+            con.execute(
+                """
+                INSERT INTO resenha_fc_usuarios (
+                    usuario_id, nome, email, data_nascimento, clube_coracao, whatsapp,
+                    senha_hash, foto_url, nome_time, sigla_time,
+                    escudo_cor_primaria, escudo_cor_secundaria, escudo_url,
+                    is_admin, primeiro_acesso, criado_em, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    "stefanobrunofaria",
+                    "Stefano Faria",
+                    ADMIN_EMAIL,
+                    "",
+                    "",
+                    "",
+                    "",
+                    None,
+                    "Resenha do Stefano",
+                    "STF",
+                    "#16A34A",
+                    "#FACC15",
+                    None,
+                    True,
+                    True,
+                    agora_seed,
+                    agora_seed,
+                ],
+            )
+        else:
+            con.execute(
+                "UPDATE resenha_fc_usuarios SET is_admin = TRUE WHERE LOWER(email) = ?",
+                [ADMIN_EMAIL],
+            )
+
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resenha_fc_ligas (
+                liga_id VARCHAR PRIMARY KEY,
+                nome VARCHAR NOT NULL,
+                tipo VARCHAR NOT NULL,
+                codigo_convite VARCHAR NOT NULL,
+                criador_usuario_id VARCHAR NOT NULL,
+                rodada_inicio INTEGER NOT NULL,
+                duracao_rodadas INTEGER NOT NULL,
+                rodada_fim INTEGER NOT NULL,
+                max_participantes INTEGER,
+                criado_em TIMESTAMP
+            )
+            """
+        )
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resenha_fc_liga_membros (
+                liga_id VARCHAR NOT NULL,
+                usuario_id VARCHAR NOT NULL,
+                entrou_em TIMESTAMP,
+                PRIMARY KEY (liga_id, usuario_id)
             )
             """
         )
@@ -123,6 +324,51 @@ def sincronizar_bootstrap_local(edicoes: dict[int, dict[str, Any]]) -> None:
         pass
 
 
+def sincronizar_bootstrap_tecnicos_local(edicoes_tec: dict[int, dict[str, Any]]) -> None:
+    """Atualiza os nomes editados dos técnicos em public/data/bootstrap.json."""
+    if not BOOTSTRAP_PATH.is_file():
+        return
+    try:
+        data = json.loads(BOOTSTRAP_PATH.read_text(encoding="utf-8"))
+        for t in data.get("tecnicos", []):
+            tid = int(t["id"])
+            nome_orig = t.get("nomeOriginal") or t["nome"]
+            t["nomeOriginal"] = nome_orig
+            ed = edicoes_tec.get(tid)
+            if ed and ed.get("nomeExibicao"):
+                t["nome"] = ed["nomeExibicao"]
+            else:
+                t["nome"] = nome_orig
+
+        tmp = BOOTSTRAP_PATH.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        tmp.replace(BOOTSTRAP_PATH)
+    except Exception:
+        pass
+
+
+def listar_edicoes_tecnicos_db() -> dict[int, dict[str, Any]]:
+    con = get_con()
+    rows = con.execute(
+        """
+        SELECT id_tecnico, nome_exibicao, CAST(atualizado_em AS VARCHAR)
+        FROM resenha_fc_tecnicos
+        ORDER BY id_tecnico
+        """
+    ).fetchall()
+    return {
+        int(r[0]): {
+            "idTecnico": int(r[0]),
+            "nomeExibicao": str(r[1]) if r[1] else "",
+            "atualizadoEm": str(r[2]) if r[2] else None,
+        }
+        for r in rows
+    }
+
+
 def listar_edicoes_db() -> dict[int, dict[str, Any]]:
     con = get_con()
     rows = con.execute(
@@ -143,12 +389,390 @@ def listar_edicoes_db() -> dict[int, dict[str, Any]]:
     }
 
 
+def _safe_json_loads(raw: Any, fallback: Any) -> Any:
+    if not raw:
+        return fallback
+    try:
+        return json.loads(str(raw))
+    except Exception:
+        return fallback
+
+
+def listar_escalacoes_db(usuario_id: str, temporada: int = 2026) -> list[dict[str, Any]]:
+    con = get_con()
+    rows = con.execute(
+        """
+        SELECT
+            id_registro,
+            usuario_id,
+            temporada,
+            rodada,
+            status,
+            formacao,
+            titulares_json,
+            titulares_nomes_json,
+            reservas_json,
+            id_tecnico,
+            nome_tecnico,
+            custo_total,
+            caixa,
+            patrimonio,
+            pontos_total,
+            pontos_tecnico,
+            CAST(atualizado_em AS VARCHAR)
+        FROM resenha_fc_escalacoes
+        WHERE usuario_id = ? AND temporada = ?
+        ORDER BY rodada ASC
+        """,
+        [usuario_id, temporada],
+    ).fetchall()
+    resultado: list[dict[str, Any]] = []
+    for r in rows:
+        resultado.append(
+            {
+                "idRegistro": str(r[0]),
+                "usuarioId": str(r[1]),
+                "temporada": int(r[2]),
+                "rodada": int(r[3]),
+                "status": str(r[4]),
+                "formacao": str(r[5]),
+                "titulares": _safe_json_loads(r[6], []),
+                "titularesDetalhes": _safe_json_loads(r[7], []),
+                "reservas": _safe_json_loads(r[8], {}),
+                "idTecnico": int(r[9]) if r[9] is not None else None,
+                "nomeTecnico": str(r[10]) if r[10] else None,
+                "custoTotal": float(r[11]) if r[11] is not None else 0.0,
+                "caixa": float(r[12]) if r[12] is not None else 0.0,
+                "patrimonio": float(r[13]) if r[13] is not None else 0.0,
+                "pontosTotal": float(r[14]) if r[14] is not None else None,
+                "pontosTecnico": float(r[15]) if r[15] is not None else None,
+                "atualizadoEm": str(r[16]) if r[16] else None,
+            }
+        )
+    return resultado
+
+
+def _upsert_escalacao(
+    con: duckdb.DuckDBPyConnection,
+    usuario_id: str,
+    item: EscalacaoRodadaBody,
+    agora: datetime,
+) -> None:
+    if item.rodada < 1 or item.rodada > 38:
+        raise HTTPException(status_code=400, detail=f"Rodada inválida: {item.rodada}.")
+    status = item.status.strip().lower()
+    if status not in STATUS_ESCALACAO_VALIDOS:
+        raise HTTPException(status_code=400, detail=f"Status de escalação inválido: {status}.")
+
+    id_registro = f"{usuario_id}_{item.temporada}_r{item.rodada:02d}"
+    titulares_json = json.dumps(item.titulares, ensure_ascii=False, separators=(",", ":"))
+    titulares_nomes_json = json.dumps(
+        [d.model_dump() for d in item.titularesDetalhes],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    reservas_json = json.dumps(item.reservas, ensure_ascii=False, separators=(",", ":"))
+
+    con.execute("DELETE FROM resenha_fc_escalacoes WHERE id_registro = ?", [id_registro])
+    con.execute(
+        """
+        INSERT INTO resenha_fc_escalacoes (
+            id_registro,
+            usuario_id,
+            temporada,
+            rodada,
+            status,
+            formacao,
+            titulares_json,
+            titulares_nomes_json,
+            reservas_json,
+            id_tecnico,
+            nome_tecnico,
+            custo_total,
+            caixa,
+            patrimonio,
+            pontos_total,
+            pontos_tecnico,
+            atualizado_em
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            id_registro,
+            usuario_id,
+            int(item.temporada),
+            int(item.rodada),
+            status,
+            item.formacao.strip(),
+            titulares_json,
+            titulares_nomes_json,
+            reservas_json,
+            item.idTecnico,
+            item.nomeTecnico,
+            float(item.custoTotal),
+            float(item.caixa),
+            float(item.patrimonio),
+            float(item.pontosTotal) if item.pontosTotal is not None else None,
+            float(item.pontosTecnico) if item.pontosTecnico is not None else None,
+            agora,
+        ],
+    )
+
+
 class EdicaoJogadorBody(BaseModel):
     nomeExibicao: str = Field(..., min_length=1, max_length=120)
     posicaoExibicao: str = Field(..., min_length=2, max_length=10)
 
 
-app = FastAPI(title="API Local de Edição de Jogadores")
+class EdicaoTecnicoBody(BaseModel):
+    nomeExibicao: str = Field(..., min_length=1, max_length=120)
+
+
+class ItemEdicaoLoteBody(BaseModel):
+    idJogador: int
+    nomeExibicao: str = Field(..., min_length=1, max_length=120)
+
+
+class EdicaoPosicaoLoteBody(BaseModel):
+    itens: list[ItemEdicaoLoteBody] = Field(..., min_length=1, max_length=1000)
+    posicaoExibicao: str = Field(..., min_length=2, max_length=10)
+
+
+class AtualizarDisponibilidadeBody(BaseModel):
+    temporada: int = Field(default=2026, ge=2020, le=2100)
+    rodada: int = Field(..., ge=1, le=38)
+    idsJogadores: list[int] = Field(..., min_length=1, max_length=1000)
+    status: str = Field(..., min_length=3, max_length=20)
+    motivo: str | None = Field(default=None, max_length=200)
+
+
+class JogadorDetalheEscalacao(BaseModel):
+    id: int
+    nome: str
+    posicao: str
+    clube: str = ""
+    preco: float = 0.0
+
+
+class EscalacaoRodadaBody(BaseModel):
+    usuarioId: str = Field(default="principal", min_length=1, max_length=60)
+    temporada: int = Field(default=2026, ge=2020, le=2100)
+    rodada: int = Field(..., ge=1, le=38)
+    status: str = Field(default="rascunho")
+    formacao: str = Field(..., min_length=3, max_length=12)
+    titulares: list[int] = Field(default_factory=list)
+    titularesDetalhes: list[JogadorDetalheEscalacao] = Field(default_factory=list)
+    reservas: dict[str, int] = Field(default_factory=dict)
+    idTecnico: int | None = None
+    nomeTecnico: str | None = None
+    custoTotal: float = 0.0
+    caixa: float = 0.0
+    patrimonio: float = 0.0
+    pontosTotal: float | None = None
+    pontosTecnico: float | None = None
+
+
+class SalvarProgressoBody(BaseModel):
+    usuarioId: str = Field(default="principal", min_length=1, max_length=60)
+    temporada: int = Field(default=2026, ge=2020, le=2100)
+    rodadaAtual: int = Field(..., ge=1, le=39)
+    confirmadaRodadaAtual: bool = False
+    caixa: float
+    patrimonio: float
+    pontosAcumulados: float = 0.0
+    estado: dict[str, Any]
+    escalacoes: list[EscalacaoRodadaBody] = Field(default_factory=list)
+
+
+class PontuacaoComunidadeBody(BaseModel):
+    idRegistro: str = Field(..., min_length=4, max_length=120)
+    pontos: float
+    patrimonio: float
+
+
+class CadastroUsuarioBody(BaseModel):
+    nome: str = Field(..., min_length=2, max_length=120)
+    dataNascimento: str = Field(..., min_length=8, max_length=20)
+    clubeCoracao: str = Field(..., min_length=2, max_length=80)
+    whatsapp: str = Field(..., min_length=8, max_length=30)
+    email: str = Field(..., min_length=5, max_length=160)
+    senha: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginUsuarioBody(BaseModel):
+    identificador: str = Field(..., min_length=2, max_length=160)
+    senha: str = Field(default="", max_length=128)
+
+
+class PrimeiroAcessoSenhaBody(BaseModel):
+    identificador: str = Field(..., min_length=2, max_length=160)
+    nome: str | None = Field(default=None, max_length=120)
+    novaSenha: str = Field(..., min_length=6, max_length=128)
+
+
+class AtualizarPerfilBody(BaseModel):
+    usuarioId: str = Field(..., min_length=1, max_length=60)
+    nome: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=160)
+    dataNascimento: str = Field(default="", max_length=20)
+    clubeCoracao: str = Field(default="", max_length=80)
+    whatsapp: str = Field(default="", max_length=30)
+    fotoUrl: str | None = Field(default=None, max_length=1_500_000)
+    nomeTime: str = Field(default="", max_length=80)
+    siglaTime: str = Field(default="", max_length=5)
+    escudoCorPrimaria: str = Field(default="#16A34A", max_length=20)
+    escudoCorSecundaria: str = Field(default="#FACC15", max_length=20)
+    escudoUrl: str | None = Field(default=None, max_length=1_500_000)
+    senhaAtual: str | None = Field(default=None, max_length=128)
+    novaSenha: str | None = Field(default=None, max_length=128)
+
+
+class RecuperarSenhaBody(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+
+
+class GoogleAuthBody(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+    nome: str = Field(default="", max_length=120)
+    fotoUrl: str | None = Field(default=None, max_length=1_500_000)
+    googleSub: str | None = Field(default=None, max_length=120)
+
+
+class GoogleCompleteBody(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+    nome: str = Field(..., min_length=2, max_length=120)
+    dataNascimento: str = Field(..., min_length=8, max_length=20)
+    clubeCoracao: str = Field(..., min_length=2, max_length=80)
+    whatsapp: str = Field(..., min_length=8, max_length=30)
+    fotoUrl: str | None = Field(default=None, max_length=1_500_000)
+    googleSub: str | None = Field(default=None, max_length=120)
+
+
+class SalvarTimeBody(BaseModel):
+    usuarioId: str = Field(..., min_length=1, max_length=60)
+    nomeTime: str = Field(..., min_length=3, max_length=25)
+    siglaTime: str = Field(..., min_length=3, max_length=3)
+    uniformeFormato: str = Field(default="listrada_vertical", max_length=40)
+    escudoModelo: int = Field(default=1, ge=1, le=10)
+    uniformeCorPrimaria: str = Field(default="#16A34A", max_length=20)
+    uniformeCorSecundaria: str = Field(default="#EAB308", max_length=20)
+    uniformeCorGola: str = Field(default="#EAB308", max_length=20)
+    uniformeCorCalcao: str = Field(default="#16A34A", max_length=20)
+    patrocinadorId: str = Field(default="nenhum", max_length=40)
+
+
+def _validar_senha_forte(senha: str) -> str | None:
+    if len(senha) < 6:
+        return "A senha deve ter no mínimo 6 dígitos."
+    if not re.search(r"[A-Z]", senha):
+        return "A senha deve conter ao menos uma letra maiúscula."
+    if not re.search(r"[a-z]", senha):
+        return "A senha deve conter ao menos uma letra minúscula."
+    if not re.search(r"\d", senha):
+        return "A senha deve conter ao menos um número."
+    if not re.search(r"[^A-Za-z0-9\s]", senha):
+        return "A senha deve conter ao menos um caractere especial."
+    return None
+
+
+def _hash_senha(senha: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", senha.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return f"pbkdf2_sha256${salt}${digest.hex()}"
+
+
+def _verificar_senha(senha: str, armazenado: str) -> bool:
+    partes = armazenado.split("$")
+    if len(partes) != 3 or partes[0] != "pbkdf2_sha256":
+        return False
+    _, salt, hex_esperado = partes
+    digest = hashlib.pbkdf2_hmac("sha256", senha.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return hmac.compare_digest(digest.hex(), hex_esperado)
+
+
+def _gerar_usuario_id_unico(con: duckdb.DuckDBPyConnection, email: str, nome: str) -> str:
+    base_raw = email.split("@", 1)[0] or nome
+    base = normalizar_usuario_id(base_raw)
+    candidato = base
+    sufixo = 2
+    while con.execute(
+        "SELECT 1 FROM resenha_fc_usuarios WHERE usuario_id = ?", [candidato]
+    ).fetchone():
+        candidato = f"{base[:54]}_{sufixo}"
+        sufixo += 1
+    return candidato
+
+
+USUARIO_SELECT_COLS = """
+    usuario_id,
+    nome,
+    email,
+    data_nascimento,
+    clube_coracao,
+    whatsapp,
+    foto_url,
+    nome_time,
+    sigla_time,
+    escudo_cor_primaria,
+    escudo_cor_secundaria,
+    escudo_url,
+    COALESCE(is_admin, FALSE),
+    COALESCE(primeiro_acesso, FALSE),
+    CAST(criado_em AS VARCHAR),
+    COALESCE(time_criado, FALSE),
+    COALESCE(uniforme_formato, 'listrada_vertical'),
+    COALESCE(escudo_modelo, 1),
+    COALESCE(uniforme_cor_primaria, '#16A34A'),
+    COALESCE(uniforme_cor_secundaria, '#EAB308'),
+    COALESCE(uniforme_cor_gola, '#EAB308'),
+    COALESCE(uniforme_cor_calcao, '#16A34A'),
+    COALESCE(patrocinador_id, 'nenhum')
+"""
+
+
+def _serializar_usuario_row(row: Any) -> dict[str, Any]:
+    email = str(row[2]).strip().lower()
+    nome = str(row[1])
+    primeiro_nome = nome.split()[0] if nome.strip() else "Meu"
+    sigla_default = re.sub(r"[^A-Za-z]", "", nome.upper())[:3].ljust(3, "X")
+    cor_prim = str(row[18]) if row[18] else (str(row[9]) if row[9] else "#16A34A")
+    cor_sec = str(row[19]) if row[19] else (str(row[10]) if row[10] else "#EAB308")
+    return {
+        "usuarioId": str(row[0]),
+        "nome": nome,
+        "email": email,
+        "dataNascimento": str(row[3]) if row[3] else "",
+        "clubeCoracao": str(row[4]) if row[4] else "",
+        "whatsapp": str(row[5]) if row[5] else "",
+        "fotoUrl": str(row[6]) if row[6] else None,
+        "nomeTime": str(row[7]) if row[7] else f"Resenha de {primeiro_nome}",
+        "siglaTime": str(row[8]) if row[8] else sigla_default,
+        "escudoCorPrimaria": cor_prim,
+        "escudoCorSecundaria": cor_sec,
+        "escudoUrl": str(row[11]) if row[11] else None,
+        "isAdmin": bool(row[12]) or email == ADMIN_EMAIL,
+        "primeiroAcesso": bool(row[13]),
+        "criadoEm": str(row[14]) if row[14] else None,
+        "timeCriado": bool(row[15]),
+        "uniformeFormato": str(row[16]) if row[16] else "listrada_vertical",
+        "escudoModelo": int(row[17]) if row[17] is not None else 1,
+        "uniformeCorPrimaria": cor_prim,
+        "uniformeCorSecundaria": cor_sec,
+        "uniformeCorGola": str(row[20]) if row[20] else cor_sec,
+        "uniformeCorCalcao": str(row[21]) if row[21] else cor_prim,
+        "patrocinadorId": str(row[22]) if row[22] else "nenhum",
+    }
+
+
+app = FastAPI(title="API Local do Resenha FC")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/api/health")
@@ -156,10 +780,81 @@ def health() -> dict[str, Any]:
     try:
         with _LOCK:
             con = get_con()
-            total = con.execute("SELECT COUNT(*) FROM resenha_fc_jogadores").fetchone()[0]
-        return {"ok": True, "banco": DB_NAME, "tabela": "resenha_fc_jogadores", "totalEdicoes": int(total)}
+            total_edicoes = con.execute("SELECT COUNT(*) FROM resenha_fc_jogadores").fetchone()[0]
+            total_escalacoes = con.execute("SELECT COUNT(*) FROM resenha_fc_escalacoes").fetchone()[0]
+            total_perfis = con.execute("SELECT COUNT(*) FROM resenha_fc_progresso").fetchone()[0]
+            total_usuarios = con.execute("SELECT COUNT(*) FROM resenha_fc_usuarios").fetchone()[0]
+        return {
+            "ok": True,
+            "banco": DB_NAME,
+            "tabela": "resenha_fc_jogadores",
+            "totalEdicoes": int(total_edicoes),
+            "totalEscalacoes": int(total_escalacoes),
+            "totalPerfis": int(total_perfis),
+            "totalUsuarios": int(total_usuarios),
+        }
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/tecnicos/edicoes")
+def get_edicoes_tecnicos() -> dict[str, Any]:
+    with _LOCK:
+        edicoes = listar_edicoes_tecnicos_db()
+    return {"edicoes": list(edicoes.values())}
+
+
+@app.put("/api/tecnicos/{id_tecnico}")
+def salvar_edicao_tecnico(
+    id_tecnico: int,
+    body: EdicaoTecnicoBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode editar técnicos.",
+        )
+    nome = body.nomeExibicao.strip()
+    if not nome:
+        raise HTTPException(status_code=400, detail="Informe um nome válido.")
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    with _LOCK:
+        con = get_con()
+        con.execute("DELETE FROM resenha_fc_tecnicos WHERE id_tecnico = ?", [id_tecnico])
+        con.execute(
+            """
+            INSERT INTO resenha_fc_tecnicos (id_tecnico, nome_exibicao, atualizado_em)
+            VALUES (?, ?, ?)
+            """,
+            [id_tecnico, nome, agora],
+        )
+        edicoes = listar_edicoes_tecnicos_db()
+        sincronizar_bootstrap_tecnicos_local(edicoes)
+
+    return {
+        "ok": True,
+        "edicao": edicoes[id_tecnico],
+    }
+
+
+@app.delete("/api/tecnicos/{id_tecnico}")
+def remover_edicao_tecnico(
+    id_tecnico: int,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode restaurar técnicos.",
+        )
+    with _LOCK:
+        con = get_con()
+        con.execute("DELETE FROM resenha_fc_tecnicos WHERE id_tecnico = ?", [id_tecnico])
+        edicoes = listar_edicoes_tecnicos_db()
+        sincronizar_bootstrap_tecnicos_local(edicoes)
+    return {"ok": True, "idTecnico": id_tecnico}
 
 
 @app.get("/api/jogadores/edicoes")
@@ -169,8 +864,184 @@ def get_edicoes() -> dict[str, Any]:
     return {"edicoes": list(edicoes.values())}
 
 
+def listar_disponibilidade_db(rodada: int, temporada: int = 2026) -> list[dict[str, Any]]:
+    con = get_con()
+    rows = con.execute(
+        """
+        SELECT id_jogador, rodada, status, motivo, CAST(atualizado_em AS VARCHAR)
+        FROM resenha_fc_disponibilidade
+        WHERE temporada = ? AND rodada = ?
+        ORDER BY id_jogador
+        """,
+        [temporada, rodada],
+    ).fetchall()
+    return [
+        {
+            "idJogador": int(r[0]),
+            "rodada": int(r[1]),
+            "status": str(r[2]),
+            "motivo": str(r[3]) if r[3] else None,
+            "atualizadoEm": str(r[4]) if r[4] else None,
+        }
+        for r in rows
+        if str(r[2]) in ("suspenso", "lesionado")
+    ]
+
+
+@app.get("/api/jogadores/disponibilidade")
+def get_disponibilidade(
+    rodada: int = Query(..., ge=1, le=38),
+    temporada: int = Query(default=2026, ge=2020, le=2100),
+) -> dict[str, Any]:
+    with _LOCK:
+        itens = listar_disponibilidade_db(rodada, temporada)
+    return {
+        "ok": True,
+        "temporada": temporada,
+        "rodada": rodada,
+        "indisponiveis": itens,
+    }
+
+
+@app.put("/api/jogadores/disponibilidade")
+def atualizar_disponibilidade(
+    body: AtualizarDisponibilidadeBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode alterar a disponibilidade.",
+        )
+
+    status = body.status.strip().lower()
+    if status not in STATUS_DISPONIBILIDADE_VALIDOS:
+        raise HTTPException(
+            status_code=400,
+            detail="Status inválido. Use: disponivel, suspenso ou lesionado.",
+        )
+
+    ids_unicos: list[int] = []
+    vistos: set[int] = set()
+    for jid in body.idsJogadores:
+        n = int(jid)
+        if n not in vistos:
+            vistos.add(n)
+            ids_unicos.append(n)
+
+    if not ids_unicos:
+        raise HTTPException(status_code=400, detail="Nenhum jogador selecionado.")
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    motivo = (body.motivo or "").strip() or None
+
+    with _LOCK:
+        con = get_con()
+        ids_reg = [
+            f"{body.temporada}_r{body.rodada:02d}_j{jid}"
+            for jid in ids_unicos
+        ]
+        placeholders = ", ".join(["?"] * len(ids_reg))
+        con.execute(
+            f"DELETE FROM resenha_fc_disponibilidade WHERE id_registro IN ({placeholders})",
+            ids_reg,
+        )
+        if status in ("suspenso", "lesionado"):
+            con.executemany(
+                """
+                INSERT INTO resenha_fc_disponibilidade (
+                    id_registro, temporada, rodada, id_jogador, status, motivo, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        f"{body.temporada}_r{body.rodada:02d}_j{jid}",
+                        int(body.temporada),
+                        int(body.rodada),
+                        jid,
+                        status,
+                        motivo,
+                        agora,
+                    )
+                    for jid in ids_unicos
+                ],
+            )
+        itens = listar_disponibilidade_db(body.rodada, body.temporada)
+
+    return {
+        "ok": True,
+        "temporada": body.temporada,
+        "rodada": body.rodada,
+        "atualizados": len(ids_unicos),
+        "indisponiveis": itens,
+    }
+
+
+@app.put("/api/jogadores/lote/posicao")
+def salvar_posicao_em_massa(
+    body: EdicaoPosicaoLoteBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode editar jogadores.",
+        )
+    pos = body.posicaoExibicao.strip().upper()
+    if pos not in POSICOES_VALIDAS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Posição inválida. Use uma de: {', '.join(sorted(POSICOES_VALIDAS))}.",
+        )
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    itens_limpos: list[tuple[int, str]] = []
+    vistos: set[int] = set()
+    for item in body.itens:
+        jid = int(item.idJogador)
+        nome = item.nomeExibicao.strip()
+        if not nome or jid in vistos:
+            continue
+        vistos.add(jid)
+        itens_limpos.append((jid, nome))
+
+    if not itens_limpos:
+        raise HTTPException(status_code=400, detail="Nenhum jogador válido informado.")
+
+    with _LOCK:
+        con = get_con()
+        ids = [jid for jid, _ in itens_limpos]
+        placeholders = ", ".join(["?"] * len(ids))
+        con.execute(f"DELETE FROM resenha_fc_jogadores WHERE id_jogador IN ({placeholders})", ids)
+        con.executemany(
+            """
+            INSERT INTO resenha_fc_jogadores (id_jogador, nome_exibicao, posicao_exibicao, atualizado_em)
+            VALUES (?, ?, ?, ?)
+            """,
+            [(jid, nome, pos, agora) for jid, nome in itens_limpos],
+        )
+        edicoes = listar_edicoes_db()
+        sincronizar_bootstrap_local(edicoes)
+
+    return {
+        "ok": True,
+        "atualizados": len(itens_limpos),
+        "edicoes": [edicoes[jid] for jid, _ in itens_limpos if jid in edicoes],
+    }
+
+
 @app.put("/api/jogadores/{id_jogador}")
-def salvar_edicao(id_jogador: int, body: EdicaoJogadorBody) -> dict[str, Any]:
+def salvar_edicao(
+    id_jogador: int,
+    body: EdicaoJogadorBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode editar jogadores.",
+        )
     nome = body.nomeExibicao.strip()
     pos = body.posicaoExibicao.strip().upper()
     if not nome:
@@ -202,7 +1073,15 @@ def salvar_edicao(id_jogador: int, body: EdicaoJogadorBody) -> dict[str, Any]:
 
 
 @app.delete("/api/jogadores/{id_jogador}")
-def remover_edicao(id_jogador: int) -> dict[str, Any]:
+def remover_edicao(
+    id_jogador: int,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode restaurar jogadores.",
+        )
     with _LOCK:
         con = get_con()
         con.execute("DELETE FROM resenha_fc_jogadores WHERE id_jogador = ?", [id_jogador])
@@ -211,10 +1090,171 @@ def remover_edicao(id_jogador: int) -> dict[str, Any]:
     return {"ok": True, "idJogador": id_jogador}
 
 
-class PontuacaoComunidadeBody(BaseModel):
-    idRegistro: str = Field(..., min_length=4, max_length=120)
-    pontos: float
-    patrimonio: float
+@app.get("/api/escalacoes")
+def get_escalacoes(
+    usuarioId: str = Query(default="principal"),
+    temporada: int = Query(default=2026),
+) -> dict[str, Any]:
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        escalacoes = listar_escalacoes_db(uid, temporada)
+    return {
+        "ok": True,
+        "usuarioId": uid,
+        "temporada": temporada,
+        "escalacoes": escalacoes,
+    }
+
+
+@app.put("/api/escalacoes/{rodada}")
+def salvar_escalacao_rodada(rodada: int, body: EscalacaoRodadaBody) -> dict[str, Any]:
+    if rodada != body.rodada:
+        body = body.model_copy(update={"rodada": rodada})
+    uid = normalizar_usuario_id(body.usuarioId)
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    with _LOCK:
+        con = get_con()
+        _upsert_escalacao(con, uid, body, agora)
+        escalacoes = listar_escalacoes_db(uid, body.temporada)
+    return {
+        "ok": True,
+        "usuarioId": uid,
+        "rodada": rodada,
+        "atualizadoEm": agora.isoformat(),
+        "totalEscalacoes": len(escalacoes),
+    }
+
+
+@app.get("/api/progresso")
+def get_progresso(
+    usuarioId: str = Query(default="principal"),
+    temporada: int = Query(default=2026),
+) -> dict[str, Any]:
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            """
+            SELECT
+                usuario_id,
+                temporada,
+                rodada_atual,
+                confirmada_rodada_atual,
+                caixa,
+                patrimonio,
+                pontos_acumulados,
+                estado_json,
+                CAST(atualizado_em AS VARCHAR)
+            FROM resenha_fc_progresso
+            WHERE usuario_id = ? AND temporada = ?
+            """,
+            [uid, temporada],
+        ).fetchone()
+        escalacoes = listar_escalacoes_db(uid, temporada)
+
+    if not row:
+        return {
+            "ok": True,
+            "encontrado": False,
+            "usuarioId": uid,
+            "temporada": temporada,
+            "estado": None,
+            "atualizadoEm": None,
+            "escalacoes": escalacoes,
+        }
+
+    return {
+        "ok": True,
+        "encontrado": True,
+        "usuarioId": str(row[0]),
+        "temporada": int(row[1]),
+        "rodadaAtual": int(row[2]),
+        "confirmadaRodadaAtual": bool(row[3]),
+        "caixa": float(row[4]),
+        "patrimonio": float(row[5]),
+        "pontosAcumulados": float(row[6]),
+        "estado": _safe_json_loads(row[7], None),
+        "atualizadoEm": str(row[8]) if row[8] else None,
+        "escalacoes": escalacoes,
+    }
+
+
+@app.put("/api/progresso")
+def salvar_progresso(body: SalvarProgressoBody) -> dict[str, Any]:
+    uid = normalizar_usuario_id(body.usuarioId)
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    # Nunca guarda rodadasReveladas pesadas no banco (são recarregadas sob demanda dos JSONs)
+    estado_compacto = dict(body.estado)
+    estado_compacto["rodadasReveladas"] = {}
+    estado_json = json.dumps(estado_compacto, ensure_ascii=False, separators=(",", ":"))
+
+    with _LOCK:
+        con = get_con()
+        con.execute(
+            "DELETE FROM resenha_fc_progresso WHERE usuario_id = ? AND temporada = ?",
+            [uid, int(body.temporada)],
+        )
+        con.execute(
+            """
+            INSERT INTO resenha_fc_progresso (
+                usuario_id,
+                temporada,
+                rodada_atual,
+                confirmada_rodada_atual,
+                caixa,
+                patrimonio,
+                pontos_acumulados,
+                estado_json,
+                atualizado_em
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                uid,
+                int(body.temporada),
+                int(body.rodadaAtual),
+                bool(body.confirmadaRodadaAtual),
+                float(body.caixa),
+                float(body.patrimonio),
+                float(body.pontosAcumulados),
+                estado_json,
+                agora,
+            ],
+        )
+
+        for esc in body.escalacoes:
+            _upsert_escalacao(con, uid, esc, agora)
+
+        escalacoes = listar_escalacoes_db(uid, body.temporada)
+
+    return {
+        "ok": True,
+        "usuarioId": uid,
+        "temporada": int(body.temporada),
+        "rodadaAtual": int(body.rodadaAtual),
+        "atualizadoEm": agora.isoformat(),
+        "totalEscalacoes": len(escalacoes),
+    }
+
+
+@app.delete("/api/progresso")
+def apagar_progresso(
+    usuarioId: str = Query(default="principal"),
+    temporada: int = Query(default=2026),
+) -> dict[str, Any]:
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        con = get_con()
+        con.execute(
+            "DELETE FROM resenha_fc_progresso WHERE usuario_id = ? AND temporada = ?",
+            [uid, temporada],
+        )
+        con.execute(
+            "DELETE FROM resenha_fc_escalacoes WHERE usuario_id = ? AND temporada = ?",
+            [uid, temporada],
+        )
+    return {"ok": True, "usuarioId": uid, "temporada": temporada}
 
 
 @app.post("/api/rodadas/{rodada}/pontuacao")
@@ -238,6 +1278,586 @@ def registrar_pontuacao_comunidade(rodada: int, body: PontuacaoComunidadeBody) -
     return {"ok": True, "rodada": rodada, "pontuacoes": [float(r[0]) for r in rows]}
 
 
+@app.post("/api/auth/register")
+def registrar_usuario(body: CadastroUsuarioBody) -> dict[str, Any]:
+    nome = body.nome.strip()
+    email = body.email.strip().lower()
+    data_nasc = body.dataNascimento.strip()
+    clube = body.clubeCoracao.strip()
+    whatsapp = body.whatsapp.strip()
+
+    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        raise HTTPException(status_code=400, detail="Informe um e-mail válido.")
+
+    erro_senha = _validar_senha_forte(body.senha)
+    if erro_senha:
+        raise HTTPException(status_code=400, detail=erro_senha)
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    primeiro_nome = nome.split()[0] if nome else "Meu"
+    nome_time_default = f"Resenha de {primeiro_nome}"
+    sigla_default = re.sub(r"[^A-Za-z]", "", nome.upper())[:3] or "RFC"
+
+    with _LOCK:
+        con = get_con()
+        existente = con.execute(
+            "SELECT COALESCE(primeiro_acesso, FALSE) FROM resenha_fc_usuarios WHERE LOWER(email) = ?",
+            [email],
+        ).fetchone()
+        if existente:
+            if bool(existente[0]):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Este e-mail já está pré-cadastrado! Volte para o login para definir sua senha no primeiro acesso.",
+                )
+            raise HTTPException(status_code=409, detail="Já existe uma conta cadastrada com este e-mail.")
+
+        usuario_id = _gerar_usuario_id_unico(con, email, nome)
+        senha_hash = _hash_senha(body.senha)
+        eh_admin = email == ADMIN_EMAIL
+        con.execute(
+            """
+            INSERT INTO resenha_fc_usuarios (
+                usuario_id, nome, email, data_nascimento, clube_coracao, whatsapp,
+                senha_hash, foto_url, nome_time, sigla_time,
+                escudo_cor_primaria, escudo_cor_secundaria, escudo_url,
+                is_admin, primeiro_acesso, criado_em, atualizado_em
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                usuario_id,
+                nome,
+                email,
+                data_nasc,
+                clube,
+                whatsapp,
+                senha_hash,
+                None,
+                nome_time_default,
+                sigla_default,
+                "#16A34A",
+                "#FACC15",
+                None,
+                eh_admin,
+                False,
+                agora,
+                agora,
+            ],
+        )
+        row = con.execute(
+            f"SELECT {USUARIO_SELECT_COLS} FROM resenha_fc_usuarios WHERE usuario_id = ?",
+            [usuario_id],
+        ).fetchone()
+
+    return {"ok": True, "usuario": _serializar_usuario_row(row)}
+
+
+@app.get("/api/auth/check-first-access")
+def verificar_primeiro_acesso(identificador: str = Query(default="")) -> dict[str, Any]:
+    ident = identificador.strip().lower()
+    if not ident:
+        return {"primeiroAcesso": False}
+    ident_norm = normalizar_usuario_id(ident)
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            """
+            SELECT email, nome, COALESCE(primeiro_acesso, FALSE), COALESCE(senha_hash, '')
+            FROM resenha_fc_usuarios
+            WHERE LOWER(email) = ? OR LOWER(usuario_id) = ?
+            LIMIT 1
+            """,
+            [ident, ident_norm],
+        ).fetchone()
+    if not row:
+        return {"primeiroAcesso": False}
+    eh_primeiro = bool(row[2]) or not str(row[3]).strip()
+    return {
+        "primeiroAcesso": eh_primeiro,
+        "email": str(row[0]),
+        "nome": str(row[1]),
+    }
+
+
+@app.post("/api/auth/login")
+def autenticar_usuario(body: LoginUsuarioBody) -> dict[str, Any]:
+    ident = body.identificador.strip().lower()
+    ident_norm = normalizar_usuario_id(ident)
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            f"""
+            SELECT {USUARIO_SELECT_COLS}, COALESCE(senha_hash, ''), COALESCE(auth_provider, 'local')
+            FROM resenha_fc_usuarios
+            WHERE LOWER(email) = ? OR LOWER(usuario_id) = ? OR LOWER(nome) = ?
+            LIMIT 1
+            """,
+            [ident, ident_norm, ident],
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(status_code=401, detail="E-mail/usuário ou senha inválidos.")
+
+    senha_armazenada = str(row[-2]).strip()
+    provedor = str(row[-1]).strip().lower()
+    primeiro_acesso = bool(row[13])
+    if primeiro_acesso:
+        return {
+            "ok": False,
+            "primeiroAcesso": True,
+            "email": str(row[2]),
+            "nome": str(row[1]),
+        }
+
+    if not senha_armazenada and provedor == "google":
+        raise HTTPException(
+            status_code=401,
+            detail="Esta conta foi criada com Google. Clique no botão Google para entrar.",
+        )
+
+    if not body.senha or not _verificar_senha(body.senha, senha_armazenada):
+        raise HTTPException(status_code=401, detail="E-mail/usuário ou senha inválidos.")
+
+    return {"ok": True, "usuario": _serializar_usuario_row(row)}
+
+
+@app.post("/api/auth/google")
+def autenticar_google(body: GoogleAuthBody) -> dict[str, Any]:
+    email = body.email.strip().lower()
+    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        raise HTTPException(status_code=400, detail="Informe um e-mail Google válido.")
+
+    nome_google = body.nome.strip() or email.split("@", 1)[0].replace(".", " ").title()
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            f"""
+            SELECT {USUARIO_SELECT_COLS}
+            FROM resenha_fc_usuarios
+            WHERE LOWER(email) = ? OR (google_sub IS NOT NULL AND google_sub = ?)
+            LIMIT 1
+            """,
+            [email, body.googleSub or ""],
+        ).fetchone()
+
+        if row:
+            usuario = _serializar_usuario_row(row)
+            tem_complemento = bool(
+                usuario["clubeCoracao"] and usuario["whatsapp"] and usuario["dataNascimento"]
+            )
+            if tem_complemento and not usuario["primeiroAcesso"]:
+                # Atualiza foto/google_sub se ainda não preenchidos e faz login direto
+                foto_final = usuario["fotoUrl"] or body.fotoUrl
+                con.execute(
+                    """
+                    UPDATE resenha_fc_usuarios
+                    SET foto_url = ?, google_sub = COALESCE(google_sub, ?), atualizado_em = ?
+                    WHERE usuario_id = ?
+                    """,
+                    [foto_final, body.googleSub, agora, usuario["usuarioId"]],
+                )
+                atualizado = con.execute(
+                    f"SELECT {USUARIO_SELECT_COLS} FROM resenha_fc_usuarios WHERE usuario_id = ?",
+                    [usuario["usuarioId"]],
+                ).fetchone()
+                return {
+                    "ok": True,
+                    "precisaCompletar": False,
+                    "usuario": _serializar_usuario_row(atualizado),
+                }
+
+            return {
+                "ok": True,
+                "precisaCompletar": True,
+                "perfilGoogle": {
+                    "email": usuario["email"],
+                    "nome": usuario["nome"] or nome_google,
+                    "fotoUrl": usuario["fotoUrl"] or body.fotoUrl,
+                    "googleSub": body.googleSub,
+                    "dataNascimento": usuario["dataNascimento"],
+                    "clubeCoracao": usuario["clubeCoracao"],
+                    "whatsapp": usuario["whatsapp"],
+                },
+            }
+
+    return {
+        "ok": True,
+        "precisaCompletar": True,
+        "perfilGoogle": {
+            "email": email,
+            "nome": nome_google,
+            "fotoUrl": body.fotoUrl,
+            "googleSub": body.googleSub,
+            "dataNascimento": "",
+            "clubeCoracao": "",
+            "whatsapp": "",
+        },
+    }
+
+
+@app.post("/api/auth/google/complete")
+def concluir_cadastro_google(body: GoogleCompleteBody) -> dict[str, Any]:
+    email = body.email.strip().lower()
+    nome = body.nome.strip()
+    data_nasc = body.dataNascimento.strip()
+    clube = body.clubeCoracao.strip()
+    whatsapp = body.whatsapp.strip()
+
+    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        raise HTTPException(status_code=400, detail="Informe um e-mail válido.")
+    if len(nome) < 2:
+        raise HTTPException(status_code=400, detail="Informe seu nome completo.")
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    primeiro_nome = nome.split()[0] if nome else "Meu"
+    nome_time_default = f"Resenha de {primeiro_nome}"
+    sigla_default = re.sub(r"[^A-Za-z]", "", nome.upper())[:3] or "RFC"
+
+    with _LOCK:
+        con = get_con()
+        existente = con.execute(
+            "SELECT usuario_id, foto_url, nome_time, sigla_time FROM resenha_fc_usuarios WHERE LOWER(email) = ?",
+            [email],
+        ).fetchone()
+
+        if existente:
+            uid = str(existente[0])
+            foto_final = body.fotoUrl or (str(existente[1]) if existente[1] else None)
+            con.execute(
+                """
+                UPDATE resenha_fc_usuarios
+                SET
+                    nome = ?,
+                    data_nascimento = ?,
+                    clube_coracao = ?,
+                    whatsapp = ?,
+                    foto_url = ?,
+                    google_sub = COALESCE(google_sub, ?),
+                    auth_provider = 'google',
+                    primeiro_acesso = FALSE,
+                    is_admin = ?,
+                    atualizado_em = ?
+                WHERE usuario_id = ?
+                """,
+                [
+                    nome,
+                    data_nasc,
+                    clube,
+                    whatsapp,
+                    foto_final,
+                    body.googleSub,
+                    email == ADMIN_EMAIL,
+                    agora,
+                    uid,
+                ],
+            )
+        else:
+            uid = _gerar_usuario_id_unico(con, email, nome)
+            con.execute(
+                """
+                INSERT INTO resenha_fc_usuarios (
+                    usuario_id, nome, email, data_nascimento, clube_coracao, whatsapp,
+                    senha_hash, foto_url, nome_time, sigla_time,
+                    escudo_cor_primaria, escudo_cor_secundaria, escudo_url,
+                    is_admin, primeiro_acesso, auth_provider, google_sub,
+                    criado_em, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    uid,
+                    nome,
+                    email,
+                    data_nasc,
+                    clube,
+                    whatsapp,
+                    "",
+                    body.fotoUrl,
+                    nome_time_default,
+                    sigla_default,
+                    "#16A34A",
+                    "#FACC15",
+                    None,
+                    email == ADMIN_EMAIL,
+                    False,
+                    "google",
+                    body.googleSub,
+                    agora,
+                    agora,
+                ],
+            )
+
+        row = con.execute(
+            f"SELECT {USUARIO_SELECT_COLS} FROM resenha_fc_usuarios WHERE usuario_id = ?",
+            [uid],
+        ).fetchone()
+
+    return {"ok": True, "usuario": _serializar_usuario_row(row)}
+
+
+@app.post("/api/auth/first-access-password")
+def definir_senha_primeiro_acesso(body: PrimeiroAcessoSenhaBody) -> dict[str, Any]:
+    ident = body.identificador.strip().lower()
+    ident_norm = normalizar_usuario_id(ident)
+    erro_senha = _validar_senha_forte(body.novaSenha)
+    if erro_senha:
+        raise HTTPException(status_code=400, detail=erro_senha)
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            """
+            SELECT usuario_id, nome, COALESCE(primeiro_acesso, FALSE), COALESCE(senha_hash, '')
+            FROM resenha_fc_usuarios
+            WHERE LOWER(email) = ? OR LOWER(usuario_id) = ?
+            LIMIT 1
+            """,
+            [ident, ident_norm],
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Conta não encontrada.")
+        if not bool(row[2]) and str(row[3]).strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Esta conta já possui senha cadastrada. Faça login normalmente.",
+            )
+
+        uid = str(row[0])
+        nome_final = (body.nome or "").strip() or str(row[1])
+        novo_hash = _hash_senha(body.novaSenha)
+        con.execute(
+            """
+            UPDATE resenha_fc_usuarios
+            SET nome = ?, senha_hash = ?, primeiro_acesso = FALSE, atualizado_em = ?
+            WHERE usuario_id = ?
+            """,
+            [nome_final, novo_hash, agora, uid],
+        )
+        atualizado = con.execute(
+            f"SELECT {USUARIO_SELECT_COLS} FROM resenha_fc_usuarios WHERE usuario_id = ?",
+            [uid],
+        ).fetchone()
+
+    return {"ok": True, "usuario": _serializar_usuario_row(atualizado)}
+
+
+@app.put("/api/auth/profile")
+def atualizar_perfil_usuario(body: AtualizarPerfilBody) -> dict[str, Any]:
+    uid = normalizar_usuario_id(body.usuarioId)
+    nome = body.nome.strip()
+    email = body.email.strip().lower()
+    if len(nome) < 2:
+        raise HTTPException(status_code=400, detail="Informe um nome válido.")
+    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        raise HTTPException(status_code=400, detail="Informe um e-mail válido.")
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    sigla = re.sub(r"[^A-Za-z0-9]", "", (body.siglaTime or "").upper())[:3] or "RFC"
+    nome_time = (body.nomeTime or "").strip() or f"Time de {nome.split()[0]}"
+
+    with _LOCK:
+        con = get_con()
+        atual = con.execute(
+            "SELECT usuario_id, email, COALESCE(senha_hash, '') FROM resenha_fc_usuarios WHERE usuario_id = ?",
+            [uid],
+        ).fetchone()
+        if not atual:
+            raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+
+        conflito = con.execute(
+            "SELECT 1 FROM resenha_fc_usuarios WHERE LOWER(email) = ? AND usuario_id != ?",
+            [email, uid],
+        ).fetchone()
+        if conflito:
+            raise HTTPException(status_code=409, detail="Este e-mail já está em uso por outra conta.")
+
+        senha_hash_final = str(atual[2])
+        if body.novaSenha and body.novaSenha.strip():
+            if not body.senhaAtual or not _verificar_senha(body.senhaAtual, senha_hash_final):
+                raise HTTPException(status_code=400, detail="Senha atual incorreta.")
+            erro_senha = _validar_senha_forte(body.novaSenha)
+            if erro_senha:
+                raise HTTPException(status_code=400, detail=erro_senha)
+            senha_hash_final = _hash_senha(body.novaSenha)
+
+        eh_admin = email == ADMIN_EMAIL
+        con.execute(
+            """
+            UPDATE resenha_fc_usuarios
+            SET
+                nome = ?,
+                email = ?,
+                data_nascimento = ?,
+                clube_coracao = ?,
+                whatsapp = ?,
+                foto_url = ?,
+                nome_time = ?,
+                sigla_time = ?,
+                escudo_cor_primaria = ?,
+                escudo_cor_secundaria = ?,
+                escudo_url = ?,
+                senha_hash = ?,
+                is_admin = ?,
+                atualizado_em = ?
+            WHERE usuario_id = ?
+            """,
+            [
+                nome,
+                email,
+                body.dataNascimento.strip(),
+                body.clubeCoracao.strip(),
+                body.whatsapp.strip(),
+                body.fotoUrl,
+                nome_time,
+                sigla,
+                body.escudoCorPrimaria.strip() or "#16A34A",
+                body.escudoCorSecundaria.strip() or "#FACC15",
+                body.escudoUrl,
+                senha_hash_final,
+                eh_admin,
+                agora,
+                uid,
+            ],
+        )
+        atualizado = con.execute(
+            f"SELECT {USUARIO_SELECT_COLS} FROM resenha_fc_usuarios WHERE usuario_id = ?",
+            [uid],
+        ).fetchone()
+
+    return {"ok": True, "usuario": _serializar_usuario_row(atualizado)}
+
+
+@app.get("/api/auth/check-team-name")
+def verificar_nome_time(
+    nome: str = Query(default=""),
+    usuarioId: str = Query(default=""),
+) -> dict[str, Any]:
+    limpo = re.sub(r"\s+", " ", nome.strip())
+    if len(limpo) < 3 or len(limpo) > 25:
+        return {"disponivel": False, "motivo": "O nome deve ter entre 3 e 25 caracteres."}
+    uid = normalizar_usuario_id(usuarioId) if usuarioId.strip() else ""
+    with _LOCK:
+        con = get_con()
+        conflito = con.execute(
+            """
+            SELECT 1
+            FROM resenha_fc_usuarios
+            WHERE LOWER(TRIM(COALESCE(nome_time, ''))) = ?
+              AND COALESCE(time_criado, FALSE) = TRUE
+              AND (? = '' OR usuario_id != ?)
+            LIMIT 1
+            """,
+            [limpo.lower(), uid, uid],
+        ).fetchone()
+    if conflito:
+        return {"disponivel": False, "motivo": "Este nome de time já está em uso."}
+    return {"disponivel": True}
+
+
+@app.put("/api/auth/team")
+def salvar_time_usuario(body: SalvarTimeBody) -> dict[str, Any]:
+    uid = normalizar_usuario_id(body.usuarioId)
+    nome_time = re.sub(r"\s+", " ", body.nomeTime.strip())
+    sigla = re.sub(r"[^A-Za-z]", "", body.siglaTime.strip().upper())
+
+    if len(nome_time) < 3 or len(nome_time) > 25:
+        raise HTTPException(
+            status_code=400, detail="O nome do time deve ter entre 3 e 25 caracteres."
+        )
+    if len(sigla) != 3:
+        raise HTTPException(
+            status_code=400, detail="A sigla do time deve conter exatamente 3 letras (A-Z)."
+        )
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    with _LOCK:
+        con = get_con()
+        existe_user = con.execute(
+            "SELECT 1 FROM resenha_fc_usuarios WHERE usuario_id = ?", [uid]
+        ).fetchone()
+        if not existe_user:
+            raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+
+        conflito = con.execute(
+            """
+            SELECT 1
+            FROM resenha_fc_usuarios
+            WHERE LOWER(TRIM(COALESCE(nome_time, ''))) = ?
+              AND COALESCE(time_criado, FALSE) = TRUE
+              AND usuario_id != ?
+            LIMIT 1
+            """,
+            [nome_time.lower(), uid],
+        ).fetchone()
+        if conflito:
+            raise HTTPException(
+                status_code=409,
+                detail="Já existe um time cadastrado com este nome. Escolha outro nome.",
+            )
+
+        cor_p = body.uniformeCorPrimaria.strip() or "#16A34A"
+        cor_s = body.uniformeCorSecundaria.strip() or "#EAB308"
+        cor_g = body.uniformeCorGola.strip() or cor_s
+        cor_c = body.uniformeCorCalcao.strip() or cor_p
+
+        con.execute(
+            """
+            UPDATE resenha_fc_usuarios
+            SET
+                nome_time = ?,
+                sigla_time = ?,
+                escudo_cor_primaria = ?,
+                escudo_cor_secundaria = ?,
+                uniforme_formato = ?,
+                escudo_modelo = ?,
+                uniforme_cor_primaria = ?,
+                uniforme_cor_secundaria = ?,
+                uniforme_cor_gola = ?,
+                uniforme_cor_calcao = ?,
+                patrocinador_id = ?,
+                time_criado = TRUE,
+                atualizado_em = ?
+            WHERE usuario_id = ?
+            """,
+            [
+                nome_time,
+                sigla,
+                cor_p,
+                cor_s,
+                body.uniformeFormato.strip() or "listrada_vertical",
+                int(body.escudoModelo),
+                cor_p,
+                cor_s,
+                cor_g,
+                cor_c,
+                body.patrocinadorId.strip() or "nenhum",
+                agora,
+                uid,
+            ],
+        )
+        atualizado = con.execute(
+            f"SELECT {USUARIO_SELECT_COLS} FROM resenha_fc_usuarios WHERE usuario_id = ?",
+            [uid],
+        ).fetchone()
+
+    return {"ok": True, "usuario": _serializar_usuario_row(atualizado)}
+
+
+@app.post("/api/auth/forgot-password")
+def recuperar_senha(body: RecuperarSenhaBody) -> dict[str, Any]:
+    email = body.email.strip().lower()
+    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        raise HTTPException(status_code=400, detail="Informe um e-mail válido.")
+    return {
+        "ok": True,
+        "mensagem": "Se o e-mail estiver cadastrado, enviaremos as instruções de recuperação em instantes.",
+    }
+
+
 @app.get("/api/rodadas/{rodada}/comunidade")
 def listar_comunidade_rodada(rodada: int) -> dict[str, Any]:
     if rodada < 1 or rodada > 38:
@@ -248,6 +1868,533 @@ def listar_comunidade_rodada(rodada: int) -> dict[str, Any]:
             "SELECT pontos FROM resenha_fc_pontuacoes_rodada WHERE rodada = ?", [rodada]
         ).fetchall()
     return {"rodada": rodada, "pontuacoes": [float(r[0]) for r in rows]}
+
+
+# ==================== LIGAS DO RESENHA FC ====================
+
+LIGA_NACIONAL_ID = "liga_nacional_2026"
+TIPOS_LIGA_CRIAVEIS = {"pontos_corridos", "mata_mata", "personalizada"}
+LIMITE_POR_MODALIDADE = 3
+LIMITE_TOTAL_LIGAS = 10
+ROTULO_TIPO_LIGA_API = {
+    "nacional": "Liga Nacional",
+    "pontos_corridos": "Pontos Corridos",
+    "mata_mata": "Mata-Mata",
+    "personalizada": "Campeonato Personalizado",
+}
+
+
+class CriarLigaBody(BaseModel):
+    usuarioId: str = Field(..., min_length=1, max_length=60)
+    nome: str = Field(..., min_length=3, max_length=40)
+    tipo: str = Field(..., min_length=3, max_length=30)
+    rodadaInicio: int = Field(default=1, ge=1, le=38)
+    duracaoRodadas: int = Field(default=38, ge=1, le=38)
+    maxParticipantes: int | None = Field(default=None, ge=4, le=32)
+
+
+class EntrarLigaBody(BaseModel):
+    usuarioId: str = Field(..., min_length=1, max_length=60)
+    codigoConvite: str = Field(default="", max_length=20)
+    ligaId: str = Field(default="", max_length=80)
+
+
+def _gerar_codigo_convite(con: duckdb.DuckDBPyConnection) -> str:
+    alfabeto = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    for _ in range(30):
+        cod = "".join(secrets.choice(alfabeto) for _ in range(6))
+        existe = con.execute(
+            "SELECT 1 FROM resenha_fc_ligas WHERE codigo_convite = ?", [cod]
+        ).fetchone()
+        if not existe:
+            return cod
+    return secrets.token_hex(3).upper()
+
+
+def _garantir_liga_nacional(con: duckdb.DuckDBPyConnection, uid_extra: str | None = None) -> None:
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    existe = con.execute(
+        "SELECT 1 FROM resenha_fc_ligas WHERE liga_id = ?", [LIGA_NACIONAL_ID]
+    ).fetchone()
+    if not existe:
+        con.execute(
+            """
+            INSERT INTO resenha_fc_ligas (
+                liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+            )
+            VALUES (?, 'Liga Nacional', 'nacional', 'NACIONAL', 'sistema', 1, 38, 38, NULL, ?)
+            """,
+            [LIGA_NACIONAL_ID, agora],
+        )
+
+    # Inscreve automaticamente todos os usuários cadastrados na Liga Nacional
+    users = [
+        str(r[0])
+        for r in con.execute("SELECT usuario_id FROM resenha_fc_usuarios").fetchall()
+    ]
+    if uid_extra and uid_extra not in users:
+        users.append(uid_extra)
+
+    if users:
+        atuais = {
+            str(r[0])
+            for r in con.execute(
+                "SELECT usuario_id FROM resenha_fc_liga_membros WHERE liga_id = ?",
+                [LIGA_NACIONAL_ID],
+            ).fetchall()
+        }
+        for uid in users:
+            if uid not in atuais:
+                con.execute(
+                    """
+                    INSERT INTO resenha_fc_liga_membros (liga_id, usuario_id, entrou_em)
+                    VALUES (?, ?, ?)
+                    """,
+                    [LIGA_NACIONAL_ID, uid, agora],
+                )
+
+
+def _carregar_mapa_membros_ligas(
+    con: duckdb.DuckDBPyConnection, usuario_ids: set[str]
+) -> dict[str, dict[str, Any]]:
+    if not usuario_ids:
+        return {}
+    ids_lista = sorted(usuario_ids)
+    placeholders = ", ".join("?" for _ in ids_lista)
+
+    users_rows = con.execute(
+        f"""
+        SELECT
+            usuario_id, nome, nome_time, sigla_time,
+            COALESCE(escudo_modelo, 1),
+            COALESCE(uniforme_formato, 'listrada_vertical'),
+            COALESCE(uniforme_cor_primaria, COALESCE(escudo_cor_primaria, '#16803C')),
+            COALESCE(uniforme_cor_secundaria, COALESCE(escudo_cor_secundaria, '#EAB308')),
+            COALESCE(uniforme_cor_gola, COALESCE(uniforme_cor_secundaria, '#EAB308')),
+            COALESCE(uniforme_cor_calcao, COALESCE(uniforme_cor_primaria, '#16803C')),
+            COALESCE(patrocinador_id, 'nenhum')
+        FROM resenha_fc_usuarios
+        WHERE usuario_id IN ({placeholders})
+        """,
+        ids_lista,
+    ).fetchall()
+
+    info: dict[str, dict[str, Any]] = {}
+    for r in users_rows:
+        uid = str(r[0])
+        nome_user = str(r[1]) if r[1] else uid
+        nome_time = str(r[2]).strip() if r[2] and str(r[2]).strip() else f"Time de {nome_user.split()[0]}"
+        sigla = str(r[3]).strip().upper() if r[3] and str(r[3]).strip() else nome_time[:3].upper()
+        info[uid] = {
+            "usuarioId": uid,
+            "nome": nome_user,
+            "nomeTime": nome_time,
+            "siglaTime": sigla,
+            "escudoModelo": int(r[4]) if r[4] is not None else 1,
+            "uniformeFormato": str(r[5]) if r[5] else "listrada_vertical",
+            "uniformeCorPrimaria": str(r[6]) if r[6] else "#16803C",
+            "uniformeCorSecundaria": str(r[7]) if r[7] else "#EAB308",
+            "uniformeCorGola": str(r[8]) if r[8] else "#EAB308",
+            "uniformeCorCalcao": str(r[9]) if r[9] else "#16803C",
+            "patrocinadorId": str(r[10]) if r[10] else "nenhum",
+            "pontosPorRodada": {},
+            "pontosTotaisTemporada": 0.0,
+            "patrimonioAtual": 100.0,
+        }
+
+    # Garante entrada mínima para qualquer usuario_id não presente em resenha_fc_usuarios
+    for uid in ids_lista:
+        if uid not in info:
+            info[uid] = {
+                "usuarioId": uid,
+                "nome": uid,
+                "nomeTime": uid,
+                "siglaTime": uid[:3].upper(),
+                "escudoModelo": 1,
+                "uniformeFormato": "listrada_vertical",
+                "uniformeCorPrimaria": "#16803C",
+                "uniformeCorSecundaria": "#EAB308",
+                "uniformeCorGola": "#EAB308",
+                "uniformeCorCalcao": "#16803C",
+                "patrocinadorId": "nenhum",
+                "pontosPorRodada": {},
+                "pontosTotaisTemporada": 0.0,
+                "patrimonioAtual": 100.0,
+            }
+
+    # Carrega pontuações por rodada concluída
+    esc_rows = con.execute(
+        f"""
+        SELECT usuario_id, rodada, pontos_total
+        FROM resenha_fc_escalacoes
+        WHERE temporada = 2026
+          AND pontos_total IS NOT NULL
+          AND usuario_id IN ({placeholders})
+        ORDER BY rodada
+        """,
+        ids_lista,
+    ).fetchall()
+    for er in esc_rows:
+        uid = str(er[0])
+        rod = int(er[1])
+        pts = float(er[2])
+        if uid in info:
+            info[uid]["pontosPorRodada"][rod] = round(pts, 2)
+
+    # Carrega patrimônio e pontos acumulados do progresso salvo
+    prog_rows = con.execute(
+        f"""
+        SELECT usuario_id, patrimonio, pontos_acumulados
+        FROM resenha_fc_progresso
+        WHERE temporada = 2026
+          AND usuario_id IN ({placeholders})
+        """,
+        ids_lista,
+    ).fetchall()
+    for pr in prog_rows:
+        uid = str(pr[0])
+        if uid in info:
+            if pr[1] is not None:
+                info[uid]["patrimonioAtual"] = round(float(pr[1]), 2)
+            if pr[2] is not None:
+                info[uid]["pontosTotaisTemporada"] = round(float(pr[2]), 2)
+
+    for uid, item in info.items():
+        if item["pontosPorRodada"]:
+            item["pontosTotaisTemporada"] = round(sum(item["pontosPorRodada"].values()), 2)
+
+    return info
+
+
+def _serializar_ligas(
+    con: duckdb.DuckDBPyConnection, liga_rows: list[tuple[Any, ...]]
+) -> list[dict[str, Any]]:
+    if not liga_rows:
+        return []
+    liga_ids = [str(r[0]) for r in liga_rows]
+    placeholders = ", ".join("?" for _ in liga_ids)
+    membro_rows = con.execute(
+        f"""
+        SELECT liga_id, usuario_id, entrou_em
+        FROM resenha_fc_liga_membros
+        WHERE liga_id IN ({placeholders})
+        ORDER BY entrou_em ASC, usuario_id ASC
+        """,
+        liga_ids,
+    ).fetchall()
+
+    membros_por_liga: dict[str, list[tuple[str, str | None]]] = {}
+    todos_uids: set[str] = set()
+    for mr in membro_rows:
+        lid = str(mr[0])
+        uid = str(mr[1])
+        entrou = mr[2].isoformat() if mr[2] else None
+        membros_por_liga.setdefault(lid, []).append((uid, entrou))
+        todos_uids.add(uid)
+
+    mapa_users = _carregar_mapa_membros_ligas(con, todos_uids)
+
+    resultado: list[dict[str, Any]] = []
+    for r in liga_rows:
+        lid = str(r[0])
+        membros_lista = []
+        for uid, entrou in membros_por_liga.get(lid, []):
+            base = mapa_users.get(uid)
+            if base:
+                membros_lista.append({**base, "entrouEm": entrou})
+        resultado.append(
+            {
+                "ligaId": lid,
+                "nome": str(r[1]),
+                "tipo": str(r[2]),
+                "codigoConvite": str(r[3]),
+                "criadorUsuarioId": str(r[4]),
+                "rodadaInicio": int(r[5]),
+                "duracaoRodadas": int(r[6]),
+                "rodadaFim": int(r[7]),
+                "maxParticipantes": int(r[8]) if r[8] is not None else None,
+                "criadoEm": r[9].isoformat() if r[9] else None,
+                "membros": membros_lista,
+            }
+        )
+    return resultado
+
+
+def _contar_ligas_usuario_db(con: duckdb.DuckDBPyConnection, uid: str) -> dict[str, int]:
+    rows = con.execute(
+        """
+        SELECT l.tipo, COUNT(*)
+        FROM resenha_fc_liga_membros m
+        JOIN resenha_fc_ligas l ON l.liga_id = m.liga_id
+        WHERE m.usuario_id = ?
+        GROUP BY l.tipo
+        """,
+        [uid],
+    ).fetchall()
+    cont = {"nacional": 0, "pontos_corridos": 0, "mata_mata": 0, "personalizada": 0, "total": 0}
+    for tipo, qtd in rows:
+        t = str(tipo)
+        if t in cont:
+            cont[t] = int(qtd)
+            cont["total"] += int(qtd)
+    return cont
+
+
+@app.get("/api/ligas")
+def listar_ligas_usuario(usuarioId: str = Query(..., min_length=1, max_length=60)) -> dict[str, Any]:
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        con = get_con()
+        _garantir_liga_nacional(con, uid)
+
+        minhas_rows = con.execute(
+            """
+            SELECT l.liga_id, l.nome, l.tipo, l.codigo_convite, l.criador_usuario_id,
+                   l.rodada_inicio, l.duracao_rodadas, l.rodada_fim, l.max_participantes, l.criado_em
+            FROM resenha_fc_ligas l
+            JOIN resenha_fc_liga_membros m ON m.liga_id = l.liga_id
+            WHERE m.usuario_id = ?
+            ORDER BY CASE WHEN l.tipo = 'nacional' THEN 0 ELSE 1 END, l.criado_em DESC
+            """,
+            [uid],
+        ).fetchall()
+
+        disponiveis_rows = con.execute(
+            """
+            SELECT l.liga_id, l.nome, l.tipo, l.codigo_convite, l.criador_usuario_id,
+                   l.rodada_inicio, l.duracao_rodadas, l.rodada_fim, l.max_participantes, l.criado_em
+            FROM resenha_fc_ligas l
+            WHERE l.tipo != 'nacional'
+              AND l.liga_id NOT IN (
+                  SELECT liga_id FROM resenha_fc_liga_membros WHERE usuario_id = ?
+              )
+            ORDER BY l.criado_em DESC
+            LIMIT 30
+            """,
+            [uid],
+        ).fetchall()
+
+        minhas = _serializar_ligas(con, minhas_rows)
+        disponiveis = _serializar_ligas(con, disponiveis_rows)
+        contagem = _contar_ligas_usuario_db(con, uid)
+
+    return {"ligas": minhas, "ligasDisponiveis": disponiveis, "contagem": contagem}
+
+
+@app.post("/api/ligas")
+def criar_liga(body: CriarLigaBody) -> dict[str, Any]:
+    uid = normalizar_usuario_id(body.usuarioId)
+    nome = re.sub(r"\s+", " ", body.nome.strip())
+    tipo = body.tipo.strip().lower()
+
+    if len(nome) < 3 or len(nome) > 40:
+        raise HTTPException(
+            status_code=400, detail="O nome da liga deve ter entre 3 e 40 caracteres."
+        )
+    if tipo not in TIPOS_LIGA_CRIAVEIS:
+        raise HTTPException(status_code=400, detail="Modalidade de liga inválida.")
+
+    with _LOCK:
+        con = get_con()
+        _garantir_liga_nacional(con, uid)
+        contagem = _contar_ligas_usuario_db(con, uid)
+
+        if contagem[tipo] >= LIMITE_POR_MODALIDADE:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Você já participa de {LIMITE_POR_MODALIDADE} ligas na modalidade {ROTULO_TIPO_LIGA_API[tipo]}.",
+            )
+        if contagem["total"] >= LIMITE_TOTAL_LIGAS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Você atingiu o limite máximo de {LIMITE_TOTAL_LIGAS} ligas simultâneas.",
+            )
+
+        if tipo == "pontos_corridos":
+            rodada_inicio = 1
+            duracao_rodadas = 38
+            rodada_fim = 38
+            max_part = None
+        elif tipo == "mata_mata":
+            max_part = body.maxParticipantes if body.maxParticipantes in (4, 8, 16, 32) else 8
+            fases = {4: 2, 8: 3, 16: 4, 32: 5}[max_part]
+            rodada_inicio = max(1, min(38, int(body.rodadaInicio)))
+            duracao_rodadas = min(fases, 38 - rodada_inicio + 1)
+            rodada_fim = min(38, rodada_inicio + duracao_rodadas - 1)
+        else:
+            # Campeonato personalizado: sempre pontos corridos, criador define quantas rodadas vale
+            rodada_inicio = max(1, min(38, int(body.rodadaInicio)))
+            max_dur = 38 - rodada_inicio + 1
+            duracao_rodadas = max(1, min(max_dur, int(body.duracaoRodadas)))
+            rodada_fim = min(38, rodada_inicio + duracao_rodadas - 1)
+            max_part = None
+
+        liga_id = f"liga_{secrets.token_hex(6)}"
+        codigo = _gerar_codigo_convite(con)
+        agora = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        con.execute(
+            """
+            INSERT INTO resenha_fc_ligas (
+                liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                liga_id,
+                nome,
+                tipo,
+                codigo,
+                uid,
+                rodada_inicio,
+                duracao_rodadas,
+                rodada_fim,
+                max_part,
+                agora,
+            ],
+        )
+        con.execute(
+            """
+            INSERT INTO resenha_fc_liga_membros (liga_id, usuario_id, entrou_em)
+            VALUES (?, ?, ?)
+            """,
+            [liga_id, uid, agora],
+        )
+
+        row = con.execute(
+            """
+            SELECT liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                   rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+            FROM resenha_fc_ligas
+            WHERE liga_id = ?
+            """,
+            [liga_id],
+        ).fetchall()
+        liga_serializada = _serializar_ligas(con, row)[0]
+
+    return {"ok": True, "liga": liga_serializada}
+
+
+@app.post("/api/ligas/entrar")
+def entrar_liga(body: EntrarLigaBody) -> dict[str, Any]:
+    uid = normalizar_usuario_id(body.usuarioId)
+    codigo = body.codigoConvite.strip().upper()
+    liga_id_in = body.ligaId.strip()
+    if not codigo and not liga_id_in:
+        raise HTTPException(status_code=400, detail="Informe o código de convite da liga.")
+
+    with _LOCK:
+        con = get_con()
+        _garantir_liga_nacional(con, uid)
+
+        if liga_id_in:
+            row = con.execute(
+                """
+                SELECT liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                       rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+                FROM resenha_fc_ligas
+                WHERE liga_id = ?
+                """,
+                [liga_id_in],
+            ).fetchone()
+        else:
+            row = con.execute(
+                """
+                SELECT liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                       rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+                FROM resenha_fc_ligas
+                WHERE UPPER(codigo_convite) = ?
+                """,
+                [codigo],
+            ).fetchone()
+
+        if not row:
+            raise HTTPException(
+                status_code=404, detail="Nenhuma liga encontrada com esse código de convite."
+            )
+
+        lid = str(row[0])
+        tipo = str(row[2])
+        max_part = int(row[8]) if row[8] is not None else None
+
+        ja_membro = con.execute(
+            "SELECT 1 FROM resenha_fc_liga_membros WHERE liga_id = ? AND usuario_id = ?",
+            [lid, uid],
+        ).fetchone()
+        if ja_membro:
+            raise HTTPException(status_code=409, detail="Você já participa desta liga.")
+
+        if tipo in TIPOS_LIGA_CRIAVEIS:
+            contagem = _contar_ligas_usuario_db(con, uid)
+            if contagem[tipo] >= LIMITE_POR_MODALIDADE:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Você já atingiu o limite de {LIMITE_POR_MODALIDADE} ligas na modalidade {ROTULO_TIPO_LIGA_API[tipo]}.",
+                )
+            if contagem["total"] >= LIMITE_TOTAL_LIGAS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Você já atingiu o limite máximo de {LIMITE_TOTAL_LIGAS} ligas simultâneas.",
+                )
+
+        if max_part is not None:
+            qtd_atual = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM resenha_fc_liga_membros WHERE liga_id = ?", [lid]
+                ).fetchone()[0]
+            )
+            if qtd_atual >= max_part:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Esta liga já atingiu o limite de {max_part} participantes.",
+                )
+
+        agora = datetime.now(timezone.utc).replace(tzinfo=None)
+        con.execute(
+            """
+            INSERT INTO resenha_fc_liga_membros (liga_id, usuario_id, entrou_em)
+            VALUES (?, ?, ?)
+            """,
+            [lid, uid, agora],
+        )
+        liga_serializada = _serializar_ligas(con, [row])[0]
+
+    return {"ok": True, "liga": liga_serializada}
+
+
+@app.delete("/api/ligas/{liga_id}/sair")
+def sair_liga(
+    liga_id: str, usuarioId: str = Query(..., min_length=1, max_length=60)
+) -> dict[str, Any]:
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            "SELECT tipo FROM resenha_fc_ligas WHERE liga_id = ?", [liga_id]
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Liga não encontrada.")
+        if str(row[0]) == "nacional":
+            raise HTTPException(
+                status_code=400,
+                detail="Todos os técnicos participam automaticamente da Liga Nacional.",
+            )
+
+        con.execute(
+            "DELETE FROM resenha_fc_liga_membros WHERE liga_id = ? AND usuario_id = ?",
+            [liga_id, uid],
+        )
+        restantes = int(
+            con.execute(
+                "SELECT COUNT(*) FROM resenha_fc_liga_membros WHERE liga_id = ?", [liga_id]
+            ).fetchone()[0]
+        )
+        if restantes == 0:
+            con.execute("DELETE FROM resenha_fc_ligas WHERE liga_id = ?", [liga_id])
+
+    return {"ok": True}
 
 
 if __name__ == "__main__":

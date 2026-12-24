@@ -3,51 +3,65 @@ import { motion } from 'framer-motion';
 import { APP_CONFIG } from '../config/appConfig';
 import type { Clube, PosicaoDetalhada } from '../engine';
 
-export function BrandMark({ compact = false }: { compact?: boolean }) {
-  const { logo, name, tagline } = APP_CONFIG;
+export function BrandShield({
+  size = 'md',
+  className = '',
+}: {
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  className?: string;
+}) {
+  const { logo, name } = APP_CONFIG;
+  const dims =
+    size === 'sm'
+      ? 'h-8 w-8'
+      : size === 'lg'
+        ? 'h-12 w-12'
+        : size === 'xl'
+          ? 'h-14 w-14'
+          : 'h-9 w-9 sm:h-10 sm:w-10';
+
   return (
-    <div className="flex items-center gap-2.5 select-none">
-      <motion.div
-        whileHover={{ rotate: -4, scale: 1.05 }}
-        transition={{ type: 'spring', stiffness: 360, damping: 20 }}
-        className="relative flex h-10 w-10 shrink-0 items-center justify-center"
-        aria-label={logo.ariaLabel}
-      >
-        <svg viewBox="0 0 48 48" className="h-10 w-10 drop-shadow-md" aria-hidden="true">
-          <defs>
-            <linearGradient id="brandShieldGrad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor={logo.primaryColor} />
-              <stop offset="100%" stopColor="#0D5E2F" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M24 3 L42 10 V24 C42 34.5 34.5 41.5 24 45 C13.5 41.5 6 34.5 6 24 V10 Z"
-            fill="url(#brandShieldGrad)"
-            stroke={logo.accentColor}
-            strokeWidth="2.5"
-          />
-          <path d="M12 16 L36 16" stroke={logo.accentColor} strokeWidth="2" opacity="0.85" />
-          <text
-            x="24"
-            y="32"
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontSize="15"
-            fontWeight="900"
-            fontFamily="system-ui, sans-serif"
-            letterSpacing="-0.5"
-          >
-            {logo.initials}
-          </text>
-        </svg>
-      </motion.div>
-      <div className="leading-tight">
-        <div className="text-base sm:text-lg font-black tracking-tight text-white">
+    <motion.div
+      whileHover={{ rotate: -4, scale: 1.05 }}
+      transition={{ type: 'spring', stiffness: 360, damping: 20 }}
+      className={`relative flex shrink-0 items-center justify-center ${dims} ${className}`}
+      aria-label={logo.ariaLabel}
+    >
+      <img
+        src={logo.imageUrl}
+        alt={name}
+        decoding="async"
+        className="h-full w-full object-contain drop-shadow-[0_4px_12px_rgba(22,163,74,0.35)]"
+      />
+    </motion.div>
+  );
+}
+
+export function BrandMark({
+  compact = false,
+  subtitle,
+  size = 'md',
+}: {
+  compact?: boolean;
+  subtitle?: string;
+  size?: 'sm' | 'md' | 'lg';
+}) {
+  const { name, tagline } = APP_CONFIG;
+  const sub = subtitle ?? tagline;
+  return (
+    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 select-none">
+      <BrandShield size={size} />
+      <div className="leading-tight min-w-0">
+        <div
+          className={`truncate font-black tracking-tight text-white ${
+            size === 'lg' ? 'text-xl sm:text-2xl' : 'text-sm xs:text-base sm:text-lg'
+          }`}
+        >
           {name}
         </div>
         {!compact && (
-          <div className="hidden sm:block text-[11px] font-medium text-emerald-300/80">
-            {tagline}
+          <div className="hidden sm:block truncate text-[11px] font-medium text-emerald-300/80">
+            {sub}
           </div>
         )}
       </div>
@@ -137,7 +151,7 @@ export function PersonAvatar({
   nome: string;
   urlFoto?: string | null;
   clube?: Clube;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 }) {
   const [imgErro, setImgErro] = useState(false);
 
@@ -146,20 +160,24 @@ export function PersonAvatar({
   }, [urlFoto]);
 
   const boxDims =
-    size === 'sm'
-      ? 'h-8 w-8 text-[10px]'
-      : size === 'lg'
-        ? 'h-12 w-12 text-xs'
-        : size === 'xl'
-          ? 'h-16 w-16 text-base'
-          : 'h-10 w-10 text-xs';
+    size === 'xs'
+      ? 'h-7 w-7 text-[9px]'
+      : size === 'sm'
+        ? 'h-8 w-8 text-[10px]'
+        : size === 'lg'
+          ? 'h-12 w-12 text-xs'
+          : size === 'xl'
+            ? 'h-14 w-14 sm:h-16 sm:w-16 text-sm sm:text-base'
+            : 'h-9 w-9 sm:h-10 sm:w-10 text-xs';
 
   const shieldDims =
-    size === 'sm'
-      ? 'h-4 w-4'
-      : size === 'xl'
-        ? 'h-6 w-6'
-        : 'h-4.5 w-4.5';
+    size === 'xs'
+      ? 'h-3.5 w-3.5'
+      : size === 'sm'
+        ? 'h-4 w-4'
+        : size === 'xl'
+          ? 'h-5 w-5 sm:h-6 sm:w-6'
+          : 'h-4 w-4 sm:h-4.5 sm:w-4.5';
 
   return (
     <div className="relative inline-flex shrink-0 select-none">
@@ -207,6 +225,7 @@ const POS_STYLES: Record<PosicaoDetalhada | 'TEC', string> = {
   DEF: 'bg-sky-500/20 text-sky-300 ring-sky-400/40',
   LAT: 'bg-cyan-500/20 text-cyan-300 ring-cyan-400/40',
   ZAG: 'bg-indigo-500/20 text-indigo-300 ring-indigo-400/40',
+  VOL: 'bg-teal-500/20 text-teal-300 ring-teal-400/40',
   MEI: 'bg-emerald-500/20 text-emerald-300 ring-emerald-400/40',
   ATA: 'bg-orange-500/20 text-orange-300 ring-orange-400/40',
   TEC: 'bg-purple-500/20 text-purple-300 ring-purple-400/40',
