@@ -829,7 +829,10 @@ export function App() {
             faltantes.push(r);
           }
         }
-        const baixadas = await Promise.all(faltantes.map((r) => buscarDadosRodada(r)));
+        const [baixadas, progressoDb] = await Promise.all([
+          Promise.all(faltantes.map((r) => buscarDadosRodada(r))),
+          buscarProgressoBanco(usuarioLogado.usuarioId).catch(() => null),
+        ]);
         if (cancelado) return;
 
         const estMaisRecente = estadoRef.current;
@@ -842,22 +845,46 @@ export function App() {
           mapaDados[d.rodada] = d;
         }
 
-        const { proximoEstado, sincronizou } = sincronizarEstadoComRodadaReferencia(
-          estMaisRecente,
-          rodRef,
-          mapaDados,
-          bootstrap
-        );
-        if (!sincronizou) return;
+        let estadoFinal: EstadoJogo | null = null;
+        let precisaSalvar = false;
 
-        setEstado(proximoEstado);
-        ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(proximoEstado);
-        void persistirNoBanco(proximoEstado, bootstrap, usuarioLogado.usuarioId, {
-          incluirTodoHistorico: true,
-        });
+        // Se o servidor já apurou este usuário no momento em que o admin avançou, usa direto
+        if (progressoDb?.ok && progressoDb.encontrado && progressoDb.estado) {
+          const validado = validarImportacaoEstado(JSON.stringify(progressoDb.estado), bootstrap);
+          if (validado.ok && validado.estado.rodadaAtual >= rodRef) {
+            estadoFinal = {
+              ...validado.estado,
+              rodadasReveladas: {
+                ...mapaDados,
+                ...validado.estado.rodadasReveladas,
+              },
+            };
+          }
+        }
+
+        if (!estadoFinal) {
+          const { proximoEstado, sincronizou } = sincronizarEstadoComRodadaReferencia(
+            estMaisRecente,
+            rodRef,
+            mapaDados,
+            bootstrap
+          );
+          if (!sincronizou) return;
+          estadoFinal = proximoEstado;
+          precisaSalvar = true;
+        }
+
+        setEstado(estadoFinal);
+        ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(estadoFinal);
+        setVersaoNotificacoesLigas((v) => v + 1);
+        if (precisaSalvar) {
+          void persistirNoBanco(estadoFinal, bootstrap, usuarioLogado.usuarioId, {
+            incluirTodoHistorico: true,
+          });
+        }
 
         const ultimoResumo =
-          proximoEstado.historicoRodadas[proximoEstado.historicoRodadas.length - 1];
+          estadoFinal.historicoRodadas[estadoFinal.historicoRodadas.length - 1];
         if (ultimoResumo) {
           try {
             localStorage.setItem(
@@ -1648,11 +1675,62 @@ export function App() {
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
-      // Persiste imediatamente a rodada concluída + escalação da nova rodada no MotherDuck
-      // (isso atualiza a rodadaReferencia global para todos os usuários conectados)
-      void persistirNoBanco(proximoEstado, bootstrap, usuarioId, {
-        rodadasEspecificas: [resumoRodada.rodada],
-      });
+      // Persiste imediatamente a rodada concluída + escalação da nova rodada do admin
+      // e apura automaticamente a pontuação de TODOS os demais usuários no servidor
+      void (async () => {
+        await persistirNoBanco(proximoEstado, bootstrap, usuarioId, {
+          rodadasEspecificas: [resumoRodada.rodada],
+        });
+        try {
+          const pontJCompacto: Record<string, { total: number; jogou: boolean }> = {};
+          for (const [idStr, p] of Object.entries(dadosRod.pontuacoesJogadores)) {
+            pontJCompacto[idStr] = { total: p.total, jogou: p.jogou };
+          }
+          const pontTCompacto: Record<string, { total: number }> = {};
+          for (const [idStr, p] of Object.entries(dadosRod.pontuacoesTecnicos)) {
+            pontTCompacto[idStr] = { total: p.total };
+          }
+          const respApur = await fetch('/api/admin/apurar-rodada', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-User-Email': usuarioLogado?.email ?? '',
+            },
+            body: JSON.stringify({
+              rodada: resumoRodada.rodada,
+              temporada: APP_CONFIG.season.year,
+              calibracaoK: bootstrap.calibracao.kValorizacao,
+              dadosRodada: {
+                rodada: dadosRod.rodada,
+                pontuacoesJogadores: pontJCompacto,
+                pontuacoesTecnicos: pontTCompacto,
+                transferenciasReveladas: dadosRod.transferenciasReveladas,
+                tecnicosClubeRevelados: dadosRod.tecnicosClubeRevelados,
+              },
+              catalogoJogadores: bootstrap.jogadores.map((j) => ({
+                id: j.id,
+                nome: j.nome,
+                posicao: j.posicao,
+                posicaoDetalhada: j.posicaoDetalhada ?? j.posicao,
+                precoInicial: j.precoInicial,
+                idClubeInicial: j.idClubeInicial,
+              })),
+              catalogoTecnicos: bootstrap.tecnicos.map((t) => ({
+                id: t.id,
+                nome: t.nome,
+                precoInicial: t.precoInicial,
+                idClubeInicial: t.idClubeInicial,
+                rodadasAtivas: t.rodadasAtivas ?? [],
+              })),
+            }),
+          });
+          if (respApur.ok) {
+            setVersaoNotificacoesLigas((v) => v + 1);
+          }
+        } catch {
+          // Fallback: demais usuários também sincronizam ao abrir o portal
+        }
+      })();
 
       // Registra/consulta placar anônimo da comunidade na tabela dedicada do MotherDuck (se API ativa)
       void (async () => {
@@ -1692,7 +1770,16 @@ export function App() {
     } finally {
       setCarregandoAvanco(false);
     }
-  }, [estado, bootstrap, ehAdmin, buscarDadosRodada, usuarioId, persistirNoBanco, mostrarToast]);
+  }, [
+    estado,
+    bootstrap,
+    ehAdmin,
+    usuarioLogado?.email,
+    buscarDadosRodada,
+    usuarioId,
+    persistirNoBanco,
+    mostrarToast,
+  ]);
 
   const handleAbrirMercadoPosicao = useCallback(
     (pos: Posicao | 'LAT' | 'TEC', isReserva = false, teto?: number) => {

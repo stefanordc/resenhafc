@@ -1964,8 +1964,22 @@ class ResponderSolicitacaoBody(BaseModel):
     acao: str = Field(..., min_length=5, max_length=12)  # 'aceitar' | 'recusar'
 
 
+class ApurarRodadaGlobalBody(BaseModel):
+    rodada: int = Field(..., ge=1, le=38)
+    temporada: int = Field(default=2026, ge=2020, le=2035)
+    dadosRodada: dict[str, Any]
+    calibracaoK: float = Field(default=0.36, gt=0.0, lt=5.0)
+    catalogoJogadores: list[dict[str, Any]]
+    catalogoTecnicos: list[dict[str, Any]]
+
+
 VISIBILIDADES_LIGA_VALIDAS = {"publica", "privada"}
 FECHAMENTO_MERCADO_ANTES_MINUTOS = 60
+TAXA_VALORIZACAO = 0.15
+TETO_VALORIZACAO = 2.5
+PISO_PRECO = 1.0
+ORCAMENTO_INICIAL = 100.0
+TOTAL_RODADAS_TEMPORADA = 38
 
 
 def _gerar_codigo_convite(con: duckdb.DuckDBPyConnection) -> str:
@@ -2920,6 +2934,505 @@ def sair_liga(
             con.execute("DELETE FROM resenha_fc_ligas WHERE liga_id = ?", [liga_id])
 
     return {"ok": True}
+
+
+# ==================== APURAÇÃO GLOBAL DA RODADA (TODOS OS USUÁRIOS) ====================
+
+
+def _r2(valor: float) -> float:
+    return round(float(valor) + 1e-12, 2) if valor >= 0 else round(float(valor) - 1e-12, 2)
+
+
+def _calc_novo_preco_py(preco_ant: float, pontos: float, jogou: bool, k: float) -> dict[str, float]:
+    meta = _r2(preco_ant * k)
+    if not jogou:
+        return {
+            "precoAnterior": _r2(preco_ant),
+            "novoPreco": _r2(preco_ant),
+            "variacao": 0.0,
+            "meta": meta,
+        }
+    bruta = TAXA_VALORIZACAO * (pontos - meta)
+    limitada = max(-TETO_VALORIZACAO, min(TETO_VALORIZACAO, bruta))
+    novo = _r2(max(PISO_PRECO, preco_ant + limitada))
+    variacao = _r2(novo - preco_ant)
+    return {
+        "precoAnterior": _r2(preco_ant),
+        "novoPreco": novo,
+        "variacao": variacao,
+        "meta": meta,
+    }
+
+
+def _criar_estado_inicial_py(
+    catalogo_jog: list[dict[str, Any]], catalogo_tec: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "versao": 1,
+        "rodadaAtual": 1,
+        "confirmadaRodadaAtual": False,
+        "caixa": ORCAMENTO_INICIAL,
+        "escalacaoAtual": {
+            "formacao": "4-3-3",
+            "titulares": [],
+            "reservas": {},
+            "idTecnico": None,
+        },
+        "precosJogadores": {str(j["id"]): float(j.get("precoInicial", 5.08)) for j in catalogo_jog},
+        "precosTecnicos": {str(t["id"]): float(t.get("precoInicial", 5.08)) for t in catalogo_tec},
+        "ultimasVariacoesJogadores": {},
+        "ultimasVariacoesTecnicos": {},
+        "clubesAtuaisJogadores": {str(j["id"]): int(j["idClubeInicial"]) for j in catalogo_jog},
+        "clubesAtuaisTecnicos": {str(t["id"]): int(t["idClubeInicial"]) for t in catalogo_tec},
+        "historicoRodadas": [],
+        "rodadasReveladas": {},
+        "ligas": [],
+    }
+
+
+def _custo_escalacao_py(
+    esc: dict[str, Any], precos_j: dict[str, float], precos_t: dict[str, float]
+) -> float:
+    total = 0.0
+    for jid in esc.get("titulares") or []:
+        total += float(precos_j.get(str(jid), 0.0))
+    id_tec = esc.get("idTecnico")
+    if id_tec is not None:
+        total += float(precos_t.get(str(id_tec), 0.0))
+    return _r2(total)
+
+
+def _processar_rodada_usuario_py(
+    estado: dict[str, Any],
+    dados_rodada: dict[str, Any],
+    k: float,
+    catalogo_jog: list[dict[str, Any]],
+    catalogo_tec: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    rod = int(dados_rodada["rodada"])
+    pont_j_map = dados_rodada.get("pontuacoesJogadores") or {}
+    pont_t_map = dados_rodada.get("pontuacoesTecnicos") or {}
+    transf_j = dados_rodada.get("transferenciasReveladas") or []
+    transf_t = dados_rodada.get("tecnicosClubeRevelados") or []
+
+    pos_por_jog = {int(j["id"]): str(j["posicao"]) for j in catalogo_jog}
+    tec_by_id = {int(t["id"]): t for t in catalogo_tec}
+
+    precos_j_ant = {str(k_id): float(v) for k_id, v in (estado.get("precosJogadores") or {}).items()}
+    precos_t_ant = {str(k_id): float(v) for k_id, v in (estado.get("precosTecnicos") or {}).items()}
+    clubes_j_ant = {str(k_id): int(v) for k_id, v in (estado.get("clubesAtuaisJogadores") or {}).items()}
+    clubes_t_ant = {str(k_id): int(v) for k_id, v in (estado.get("clubesAtuaisTecnicos") or {}).items()}
+
+    esc = estado.get("escalacaoAtual") or {
+        "formacao": "4-3-3",
+        "titulares": [],
+        "reservas": {},
+        "idTecnico": None,
+    }
+    titulares = [int(x) for x in (esc.get("titulares") or [])]
+    reservas = {str(pos): int(jid) for pos, jid in (esc.get("reservas") or {}).items() if jid is not None}
+    id_tec = int(esc["idTecnico"]) if esc.get("idTecnico") is not None else None
+    formacao = str(esc.get("formacao") or "4-3-3")
+    caixa_ant = float(estado.get("caixa", ORCAMENTO_INICIAL))
+
+    patrimonio_antes = _r2(caixa_ant + _custo_escalacao_py(esc, precos_j_ant, precos_t_ant))
+
+    # Atualiza preços de TODOS os jogadores e técnicos do mercado
+    novos_precos_j: dict[str, float] = {}
+    novas_var_j: dict[str, float] = {}
+    ids_relevantes = set(titulares) | set(reservas.values())
+    valorizacoes_time: dict[str, dict[str, float]] = {}
+
+    for j in catalogo_jog:
+        jid_str = str(j["id"])
+        p_ant = precos_j_ant.get(jid_str, float(j.get("precoInicial", 5.08)))
+        pj = pont_j_map.get(jid_str)
+        val = _calc_novo_preco_py(
+            p_ant, float(pj.get("total", 0.0)) if pj else 0.0, bool(pj and pj.get("jogou")), k
+        )
+        novos_precos_j[jid_str] = val["novoPreco"]
+        novas_var_j[jid_str] = val["variacao"]
+        if int(j["id"]) in ids_relevantes:
+            valorizacoes_time[jid_str] = val
+
+    novos_precos_t: dict[str, float] = {}
+    novas_var_t: dict[str, float] = {}
+    val_tec: dict[str, float] | None = None
+
+    for t in catalogo_tec:
+        tid_str = str(t["id"])
+        p_ant = precos_t_ant.get(tid_str, float(t.get("precoInicial", 5.08)))
+        pt = pont_t_map.get(tid_str)
+        val = _calc_novo_preco_py(
+            p_ant, float(pt.get("total", 0.0)) if pt else 0.0, pt is not None, k
+        )
+        novos_precos_t[tid_str] = val["novoPreco"]
+        novas_var_t[tid_str] = val["variacao"]
+        if id_tec is not None and int(t["id"]) == id_tec:
+            val_tec = val
+
+    # Transferências reveladas na rodada
+    novos_clubes_j = dict(clubes_j_ant)
+    for tr in transf_j:
+        novos_clubes_j[str(tr["idJogador"])] = int(tr["novoIdClube"])
+    novos_clubes_t = dict(clubes_t_ant)
+    for tr in transf_t:
+        novos_clubes_t[str(tr["idTecnico"])] = int(tr["novoIdClube"])
+
+    participou = bool(estado.get("confirmadaRodadaAtual")) and len(titulares) > 0
+
+    if not participou:
+        esc_vazia = {
+            "formacao": formacao,
+            "titulares": [],
+            "reservas": {},
+            "idTecnico": None,
+        }
+        resumo = {
+            "rodada": rod,
+            "escalacao": esc_vazia,
+            "pontosTotal": 0.0,
+            "pontosTecnico": 0.0,
+            "substituicoes": [],
+            "patrimonioAntes": patrimonio_antes,
+            "patrimonioDepois": patrimonio_antes,
+            "caixaDepois": patrimonio_antes,
+            "variacaoPatrimonio": 0.0,
+            "valorizacoesJogadores": {},
+            "valorizacaoTecnico": None,
+        }
+        proximo = {
+            **estado,
+            "rodadaAtual": rod + 1,
+            "confirmadaRodadaAtual": False,
+            "caixa": patrimonio_antes,
+            "escalacaoAtual": esc_vazia,
+            "precosJogadores": novos_precos_j,
+            "precosTecnicos": novos_precos_t,
+            "ultimasVariacoesJogadores": novas_var_j,
+            "ultimasVariacoesTecnicos": novas_var_t,
+            "clubesAtuaisJogadores": novos_clubes_j,
+            "clubesAtuaisTecnicos": novos_clubes_t,
+            "historicoRodadas": [*(estado.get("historicoRodadas") or []), resumo],
+            "rodadasReveladas": {},
+        }
+        return proximo, resumo
+
+    # Participou com escalação confirmada: calcula pontuação real + substituições de reservas
+    pt_tec_obj = pont_t_map.get(str(id_tec)) if id_tec is not None else None
+    pontos_tec = _r2(float(pt_tec_obj.get("total", 0.0))) if pt_tec_obj else 0.0
+
+    ausentes_por_pos: dict[str, list[int]] = {"GOL": [], "DEF": [], "MEI": [], "ATA": []}
+    total_pontos = pontos_tec
+    for jid in titulares:
+        pj = pont_j_map.get(str(jid))
+        if pj and pj.get("jogou"):
+            total_pontos += float(pj.get("total", 0.0))
+        else:
+            pos = pos_por_jog.get(jid)
+            if pos in ausentes_por_pos:
+                ausentes_por_pos[pos].append(jid)
+
+    substituicoes: list[dict[str, Any]] = []
+    for pos in ("GOL", "DEF", "MEI", "ATA"):
+        if not ausentes_por_pos[pos]:
+            continue
+        id_res = reservas.get(pos)
+        if id_res is None:
+            continue
+        pj_res = pont_j_map.get(str(id_res))
+        if pj_res and pj_res.get("jogou"):
+            pts_res = _r2(float(pj_res.get("total", 0.0)))
+            total_pontos += pts_res
+            substituicoes.append(
+                {
+                    "posicao": pos,
+                    "idTitularAusente": ausentes_por_pos[pos][0],
+                    "idReservaEntrou": id_res,
+                    "pontosReserva": pts_res,
+                }
+            )
+
+    total_pontos = _r2(total_pontos)
+
+    # Ajusta reservas que ficaram mais caros que o titular mais barato
+    reservas_adj = dict(reservas)
+    for pos in ("GOL", "DEF", "MEI", "ATA"):
+        id_res = reservas_adj.get(pos)
+        if id_res is None:
+            continue
+        precos_tit_pos = [
+            novos_precos_j.get(str(jid), 0.0)
+            for jid in titulares
+            if pos_por_jog.get(jid) == pos
+        ]
+        if precos_tit_pos and novos_precos_j.get(str(id_res), 0.0) > min(precos_tit_pos) + 0.001:
+            del reservas_adj[pos]
+
+    prox_rod = rod + 1
+    prox_id_tec = id_tec
+    if prox_id_tec is not None and prox_rod <= TOTAL_RODADAS_TEMPORADA:
+        tec_info = tec_by_id.get(prox_id_tec)
+        rodadas_ativas = tec_info.get("rodadasAtivas") if tec_info else None
+        if rodadas_ativas and prox_rod not in rodadas_ativas:
+            prox_id_tec = None
+
+    patrimonio_depois = _r2(
+        caixa_ant
+        + _custo_escalacao_py(
+            {"titulares": titulares, "idTecnico": id_tec},
+            novos_precos_j,
+            novos_precos_t,
+        )
+    )
+    esc_proxima = {
+        "formacao": formacao,
+        "titulares": list(titulares),
+        "reservas": reservas_adj,
+        "idTecnico": prox_id_tec,
+    }
+    custo_novo = _custo_escalacao_py(esc_proxima, novos_precos_j, novos_precos_t)
+    caixa_depois = _r2(patrimonio_depois - custo_novo)
+
+    resumo = {
+        "rodada": rod,
+        "escalacao": {
+            "formacao": formacao,
+            "titulares": list(titulares),
+            "reservas": dict(reservas),
+            "idTecnico": id_tec,
+        },
+        "pontosTotal": total_pontos,
+        "pontosTecnico": pontos_tec,
+        "substituicoes": substituicoes,
+        "patrimonioAntes": patrimonio_antes,
+        "patrimonioDepois": patrimonio_depois,
+        "caixaDepois": caixa_depois,
+        "variacaoPatrimonio": _r2(patrimonio_depois - patrimonio_antes),
+        "valorizacoesJogadores": valorizacoes_time,
+        "valorizacaoTecnico": val_tec,
+    }
+
+    proximo = {
+        **estado,
+        "rodadaAtual": prox_rod,
+        "confirmadaRodadaAtual": False,
+        "caixa": caixa_depois,
+        "escalacaoAtual": esc_proxima,
+        "precosJogadores": novos_precos_j,
+        "precosTecnicos": novos_precos_t,
+        "ultimasVariacoesJogadores": novas_var_j,
+        "ultimasVariacoesTecnicos": novas_var_t,
+        "clubesAtuaisJogadores": novos_clubes_j,
+        "clubesAtuaisTecnicos": novos_clubes_t,
+        "historicoRodadas": [*(estado.get("historicoRodadas") or []), resumo],
+        "rodadasReveladas": {},
+    }
+    return proximo, resumo
+
+
+@app.post("/api/admin/apurar-rodada")
+def apurar_rodada_todos_usuarios(
+    body: ApurarRodadaGlobalBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    """
+    Apura a rodada para TODOS os usuários cadastrados no servidor no exato momento em que
+    o administrador avança para a próxima rodada, atualizando imediatamente pontuações,
+    patrimônio e classificação de todas as ligas.
+    """
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode encerrar e apurar a rodada.",
+        )
+
+    rod = int(body.rodada)
+    temporada = int(body.temporada)
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    jog_by_id = {int(j["id"]): j for j in body.catalogoJogadores}
+    tec_by_id = {int(t["id"]): t for t in body.catalogoTecnicos}
+
+    apurados: list[dict[str, Any]] = []
+
+    with _LOCK:
+        con = get_con()
+        user_rows = con.execute("SELECT usuario_id FROM resenha_fc_usuarios").fetchall()
+        uids = [str(r[0]) for r in user_rows]
+
+        for uid in uids:
+            prog_row = con.execute(
+                """
+                SELECT rodada_atual, confirmada_rodada_atual, estado_json
+                FROM resenha_fc_progresso
+                WHERE usuario_id = ? AND temporada = ?
+                """,
+                [uid, temporada],
+            ).fetchone()
+
+            if prog_row and int(prog_row[0]) > rod:
+                continue
+
+            estado = _safe_json_loads(prog_row[2], None) if prog_row else None
+            if not isinstance(estado, dict):
+                estado = _criar_estado_inicial_py(body.catalogoJogadores, body.catalogoTecnicos)
+
+            # Só apura usuários que estão exatamente na rodada sendo fechada
+            if int(estado.get("rodadaAtual", 1)) != rod:
+                continue
+
+            # Sincroniza escalação mais recente da tabela resenha_fc_escalacoes se existir
+            esc_row = con.execute(
+                """
+                SELECT status, formacao, titulares_json, reservas_json, id_tecnico
+                FROM resenha_fc_escalacoes
+                WHERE usuario_id = ? AND temporada = ? AND rodada = ?
+                """,
+                [uid, temporada, rod],
+            ).fetchone()
+            if esc_row:
+                st_esc = str(esc_row[0] or "rascunho")
+                if st_esc == "confirmada":
+                    estado["confirmadaRodadaAtual"] = True
+                    tits_db = _safe_json_loads(esc_row[2], [])
+                    res_db = _safe_json_loads(esc_row[3], {})
+                    if tits_db:
+                        estado["escalacaoAtual"] = {
+                            "formacao": str(esc_row[1] or "4-3-3"),
+                            "titulares": tits_db,
+                            "reservas": res_db if isinstance(res_db, dict) else {},
+                            "idTecnico": int(esc_row[4]) if esc_row[4] is not None else None,
+                        }
+
+            proximo, resumo = _processar_rodada_usuario_py(
+                estado,
+                body.dadosRodada,
+                body.calibracaoK,
+                body.catalogoJogadores,
+                body.catalogoTecnicos,
+            )
+
+            pontos_acum = _r2(
+                sum(float(h.get("pontosTotal", 0.0)) for h in proximo.get("historicoRodadas", []))
+            )
+            estado_json = json.dumps(proximo, ensure_ascii=False, separators=(",", ":"))
+
+            con.execute(
+                "DELETE FROM resenha_fc_progresso WHERE usuario_id = ? AND temporada = ?",
+                [uid, temporada],
+            )
+            con.execute(
+                """
+                INSERT INTO resenha_fc_progresso (
+                    usuario_id, temporada, rodada_atual, confirmada_rodada_atual,
+                    caixa, patrimonio, pontos_acumulados, estado_json, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    uid,
+                    temporada,
+                    int(proximo["rodadaAtual"]),
+                    False,
+                    float(proximo["caixa"]),
+                    float(resumo["patrimonioDepois"]),
+                    pontos_acum,
+                    estado_json,
+                    agora,
+                ],
+            )
+
+            # Atualiza escalação da rodada concluída com pontuação real
+            esc_conc = resumo["escalacao"]
+            tits_det = []
+            for jid in esc_conc["titulares"]:
+                j_info = jog_by_id.get(int(jid))
+                tits_det.append(
+                    {
+                        "id": int(jid),
+                        "nome": str(j_info.get("nome", f"Jogador #{jid}")) if j_info else f"Jogador #{jid}",
+                        "posicao": str(j_info.get("posicaoDetalhada") or j_info.get("posicao") or "MEI")
+                        if j_info
+                        else "MEI",
+                        "clube": "",
+                        "preco": float(proximo["precosJogadores"].get(str(jid), 0.0)),
+                    }
+                )
+            tec_conc = tec_by_id.get(int(esc_conc["idTecnico"])) if esc_conc["idTecnico"] is not None else None
+
+            _upsert_escalacao(
+                con,
+                uid,
+                EscalacaoRodadaBody(
+                    usuarioId=uid,
+                    temporada=temporada,
+                    rodada=rod,
+                    status="concluida",
+                    formacao=str(esc_conc["formacao"]),
+                    titulares=[int(x) for x in esc_conc["titulares"]],
+                    titularesDetalhes=tits_det,
+                    reservas={str(k_p): int(v_p) for k_p, v_p in (esc_conc["reservas"] or {}).items()},
+                    idTecnico=esc_conc["idTecnico"],
+                    nomeTecnico=str(tec_conc.get("nome")) if tec_conc else None,
+                    custoTotal=_r2(max(0.0, resumo["patrimonioAntes"] - resumo["caixaDepois"])),
+                    caixa=float(resumo["caixaDepois"]),
+                    patrimonio=float(resumo["patrimonioDepois"]),
+                    pontosTotal=float(resumo["pontosTotal"]),
+                    pontosTecnico=float(resumo["pontosTecnico"]),
+                ),
+                agora,
+            )
+
+            # Cria rascunho da próxima rodada se ainda dentro da temporada
+            prox_rod = int(proximo["rodadaAtual"])
+            if prox_rod <= TOTAL_RODADAS_TEMPORADA:
+                esc_prox = proximo["escalacaoAtual"]
+                tec_prox = (
+                    tec_by_id.get(int(esc_prox["idTecnico"]))
+                    if esc_prox["idTecnico"] is not None
+                    else None
+                )
+                custo_prox = _custo_escalacao_py(
+                    esc_prox, proximo["precosJogadores"], proximo["precosTecnicos"]
+                )
+                _upsert_escalacao(
+                    con,
+                    uid,
+                    EscalacaoRodadaBody(
+                        usuarioId=uid,
+                        temporada=temporada,
+                        rodada=prox_rod,
+                        status="rascunho",
+                        formacao=str(esc_prox["formacao"]),
+                        titulares=[int(x) for x in esc_prox["titulares"]],
+                        titularesDetalhes=tits_det,
+                        reservas={str(k_p): int(v_p) for k_p, v_p in (esc_prox["reservas"] or {}).items()},
+                        idTecnico=esc_prox["idTecnico"],
+                        nomeTecnico=str(tec_prox.get("nome")) if tec_prox else None,
+                        custoTotal=custo_prox,
+                        caixa=float(proximo["caixa"]),
+                        patrimonio=float(resumo["patrimonioDepois"]),
+                        pontosTotal=None,
+                        pontosTecnico=None,
+                    ),
+                    agora,
+                )
+
+            apurados.append(
+                {
+                    "usuarioId": uid,
+                    "rodada": rod,
+                    "pontosTotal": float(resumo["pontosTotal"]),
+                    "patrimonioDepois": float(resumo["patrimonioDepois"]),
+                }
+            )
+
+    return {
+        "ok": True,
+        "rodada": rod,
+        "totalApurados": len(apurados),
+        "apurados": apurados,
+    }
 
 
 if __name__ == "__main__":
