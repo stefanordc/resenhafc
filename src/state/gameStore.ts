@@ -85,9 +85,19 @@ export function criarEstadoInicial(bootstrap: BootstrapDados): EstadoJogo {
   };
 }
 
-export function carregarEstadoLocal(bootstrap: BootstrapDados): EstadoJogo {
+function chaveStorageEstado(usuarioId?: string | null): string {
+  const uid = (usuarioId ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (!uid || uid === 'principal') return APP_CONFIG.storageKey;
+  return `${APP_CONFIG.storageKey}_${uid}`;
+}
+
+export function carregarEstadoLocal(
+  bootstrap: BootstrapDados,
+  usuarioId?: string | null
+): EstadoJogo {
   try {
-    const bruto = localStorage.getItem(APP_CONFIG.storageKey);
+    const chave = chaveStorageEstado(usuarioId);
+    const bruto = localStorage.getItem(chave);
     if (!bruto) return criarEstadoInicial(bootstrap);
     const parsed = JSON.parse(bruto) as Partial<EstadoJogo>;
     if (
@@ -108,9 +118,10 @@ export function carregarEstadoLocal(bootstrap: BootstrapDados): EstadoJogo {
   }
 }
 
-export function salvarEstadoLocal(estado: EstadoJogo): void {
+export function salvarEstadoLocal(estado: EstadoJogo, usuarioId?: string | null): void {
+  const chave = chaveStorageEstado(usuarioId);
   try {
-    localStorage.setItem(APP_CONFIG.storageKey, JSON.stringify(estado));
+    localStorage.setItem(chave, JSON.stringify(estado));
   } catch {
     // Fallback: se localStorage ficar cheio por payloads de rodadas antigas, remove detalhes pesados mantendo o histórico
     try {
@@ -118,7 +129,7 @@ export function salvarEstadoLocal(estado: EstadoJogo): void {
         ...estado,
         rodadasReveladas: {},
       };
-      localStorage.setItem(APP_CONFIG.storageKey, JSON.stringify(compacto));
+      localStorage.setItem(chave, JSON.stringify(compacto));
     } catch {
       // Ignora silenciosamente se storage estiver indisponível
     }
@@ -397,4 +408,150 @@ export function processarRodadaRevelada(
   };
 
   return { proximoEstado, resumoRodada };
+}
+
+/**
+ * Avança uma rodada em que o usuário NÃO participou (ex.: criou a conta após a rodada
+ * ou não confirmou escalação):
+ * - Pontuação da rodada = 0.
+ * - Patrimônio e moedas permanecem EXATAMENTE iguais (sem ganhar nem perder moeda).
+ * - Atualiza normalmente todos os preços, variações e transferências do mercado
+ *   para manter o campeonato sincronizado com a rodada global.
+ */
+export function avancarRodadaSemParticipar(
+  estado: EstadoJogo,
+  dadosRodada: DadosRodadaRevelada,
+  bootstrap: BootstrapDados
+): {
+  proximoEstado: EstadoJogo;
+  resumoRodada: HistoricoRodadaSalvo;
+} {
+  const k = bootstrap.calibracao.kValorizacao;
+  const patrimonioMantido = calcularPatrimonio(
+    estado.caixa,
+    estado.escalacaoAtual,
+    estado.precosJogadores,
+    estado.precosTecnicos
+  );
+
+  // Atualiza preços de TODOS os jogadores do mercado
+  const novosPrecosJog: Record<number, number> = {};
+  const novasVarJog: Record<number, number> = {};
+  for (const j of bootstrap.jogadores) {
+    const precoAnt = estado.precosJogadores[j.id] ?? j.precoInicial;
+    const pont = dadosRodada.pontuacoesJogadores[j.id];
+    const val = calcularNovoPreco(precoAnt, pont?.total ?? 0, Boolean(pont?.jogou), { k });
+    novosPrecosJog[j.id] = val.novoPreco;
+    novasVarJog[j.id] = val.variacao;
+  }
+
+  // Atualiza preços de TODOS os técnicos do mercado
+  const novosPrecosTec: Record<number, number> = {};
+  const novasVarTec: Record<number, number> = {};
+  for (const t of bootstrap.tecnicos) {
+    const precoAnt = estado.precosTecnicos[t.id] ?? t.precoInicial;
+    const pont = dadosRodada.pontuacoesTecnicos[t.id];
+    const val = calcularNovoPreco(precoAnt, pont?.total ?? 0, Boolean(pont), { k });
+    novosPrecosTec[t.id] = val.novoPreco;
+    novasVarTec[t.id] = val.variacao;
+  }
+
+  // Aplica transferências reveladas nesta rodada
+  const novosClubesJog = { ...estado.clubesAtuaisJogadores };
+  for (const tr of dadosRodada.transferenciasReveladas) {
+    novosClubesJog[tr.idJogador] = tr.novoIdClube;
+  }
+  const novosClubesTec = { ...estado.clubesAtuaisTecnicos };
+  for (const tr of dadosRodada.tecnicosClubeRevelados) {
+    novosClubesTec[tr.idTecnico] = tr.novoIdClube;
+  }
+
+  const escalacaoVazia: Escalacao = {
+    formacao: estado.escalacaoAtual.formacao,
+    titulares: [],
+    reservas: {},
+    idTecnico: null,
+  };
+
+  const resumoRodada: HistoricoRodadaSalvo = {
+    rodada: dadosRodada.rodada,
+    escalacao: escalacaoVazia,
+    pontosTotal: 0,
+    pontosTecnico: 0,
+    substituicoes: [],
+    patrimonioAntes: patrimonioMantido,
+    patrimonioDepois: patrimonioMantido,
+    caixaDepois: patrimonioMantido,
+    variacaoPatrimonio: 0,
+    valorizacoesJogadores: {},
+    valorizacaoTecnico: null,
+  };
+
+  const proximoEstado: EstadoJogo = {
+    ...estado,
+    rodadaAtual: dadosRodada.rodada + 1,
+    confirmadaRodadaAtual: false,
+    caixa: patrimonioMantido,
+    escalacaoAtual: escalacaoVazia,
+    precosJogadores: novosPrecosJog,
+    precosTecnicos: novosPrecosTec,
+    ultimasVariacoesJogadores: novasVarJog,
+    ultimasVariacoesTecnicos: novasVarTec,
+    clubesAtuaisJogadores: novosClubesJog,
+    clubesAtuaisTecnicos: novosClubesTec,
+    historicoRodadas: [...estado.historicoRodadas, resumoRodada],
+    rodadasReveladas: {
+      ...estado.rodadasReveladas,
+      [dadosRodada.rodada]: dadosRodada,
+    },
+  };
+
+  return { proximoEstado, resumoRodada };
+}
+
+/**
+ * Sincroniza obrigatoriamente o estado de um usuário até a rodada de referência global
+ * (definida pela conta principal).
+ * - Rodadas em que o usuário confirmou escalação são apuradas normalmente (pontos e valorização).
+ * - Rodadas em que não participou (ex.: conta criada depois) registram 0 ponto e 0 variação de moeda.
+ */
+export function sincronizarEstadoComRodadaReferencia(
+  estado: EstadoJogo,
+  rodadaReferencia: number,
+  dadosPorRodada: Record<number, DadosRodadaRevelada>,
+  bootstrap: BootstrapDados
+): {
+  proximoEstado: EstadoJogo;
+  sincronizou: boolean;
+  rodadasProcessadas: number[];
+} {
+  const alvo = Math.max(1, Math.min(APP_CONFIG.season.totalRounds + 1, Math.floor(rodadaReferencia)));
+  if (estado.rodadaAtual >= alvo) {
+    return { proximoEstado: estado, sincronizou: false, rodadasProcessadas: [] };
+  }
+
+  let atual = estado;
+  const rodadasProcessadas: number[] = [];
+
+  while (atual.rodadaAtual < alvo && atual.rodadaAtual <= APP_CONFIG.season.totalRounds) {
+    const rod = atual.rodadaAtual;
+    const dados = dadosPorRodada[rod] ?? atual.rodadasReveladas[rod];
+    if (!dados) break;
+
+    const escalouConfirmado =
+      atual.confirmadaRodadaAtual && atual.escalacaoAtual.titulares.length > 0;
+
+    if (escalouConfirmado) {
+      atual = processarRodadaRevelada(atual, dados, bootstrap).proximoEstado;
+    } else {
+      atual = avancarRodadaSemParticipar(atual, dados, bootstrap).proximoEstado;
+    }
+    rodadasProcessadas.push(rod);
+  }
+
+  return {
+    proximoEstado: atual,
+    sincronizou: rodadasProcessadas.length > 0,
+    rodadasProcessadas,
+  };
 }

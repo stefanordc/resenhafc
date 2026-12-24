@@ -54,6 +54,7 @@ export interface ProgressoBancoResposta {
   usuarioId: string;
   temporada: number;
   rodadaAtual?: number;
+  rodadaReferencia?: number;
   confirmadaRodadaAtual?: boolean;
   caixa?: number;
   patrimonio?: number;
@@ -231,6 +232,20 @@ export async function buscarProgressoBanco(
   const resp = await fetch(`/api/progresso?usuarioId=${uid}&temporada=${APP_CONFIG.season.year}`);
   if (!resp.ok) return null;
   return (await resp.json()) as ProgressoBancoResposta;
+}
+
+export async function buscarRodadaReferenciaBanco(): Promise<number | null> {
+  try {
+    const resp = await fetch(`/api/rodada-referencia?temporada=${APP_CONFIG.season.year}`);
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { ok?: boolean; rodadaReferencia?: number };
+    if (data.ok && typeof data.rodadaReferencia === 'number' && data.rodadaReferencia >= 1) {
+      return data.rodadaReferencia;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function salvarProgressoBanco(

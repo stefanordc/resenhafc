@@ -1139,6 +1139,36 @@ def salvar_escalacao_rodada(rodada: int, body: EscalacaoRodadaBody) -> dict[str,
     }
 
 
+def _obter_rodada_referencia_db(
+    con: duckdb.DuckDBPyConnection, temporada: int = 2026
+) -> int:
+    """Retorna a rodada atual da conta principal (ADMIN_EMAIL) como referência global."""
+    row_admin = con.execute(
+        "SELECT usuario_id FROM resenha_fc_usuarios WHERE LOWER(email) = ? LIMIT 1",
+        [ADMIN_EMAIL],
+    ).fetchone()
+    admin_uid = str(row_admin[0]) if row_admin and row_admin[0] else "stefanobrunofaria"
+    row_prog = con.execute(
+        "SELECT rodada_atual FROM resenha_fc_progresso WHERE usuario_id = ? AND temporada = ? LIMIT 1",
+        [admin_uid, int(temporada)],
+    ).fetchone()
+    if not row_prog or row_prog[0] is None:
+        return 1
+    return max(1, min(39, int(row_prog[0])))
+
+
+@app.get("/api/rodada-referencia")
+def get_rodada_referencia(temporada: int = Query(default=2026)) -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        rod_ref = _obter_rodada_referencia_db(con, temporada)
+    return {
+        "ok": True,
+        "temporada": int(temporada),
+        "rodadaReferencia": rod_ref,
+    }
+
+
 @app.get("/api/progresso")
 def get_progresso(
     usuarioId: str = Query(default="principal"),
@@ -1147,6 +1177,7 @@ def get_progresso(
     uid = normalizar_usuario_id(usuarioId)
     with _LOCK:
         con = get_con()
+        rod_ref = _obter_rodada_referencia_db(con, temporada)
         row = con.execute(
             """
             SELECT
@@ -1172,6 +1203,7 @@ def get_progresso(
             "encontrado": False,
             "usuarioId": uid,
             "temporada": temporada,
+            "rodadaReferencia": rod_ref,
             "estado": None,
             "atualizadoEm": None,
             "escalacoes": escalacoes,
@@ -1183,6 +1215,7 @@ def get_progresso(
         "usuarioId": str(row[0]),
         "temporada": int(row[1]),
         "rodadaAtual": int(row[2]),
+        "rodadaReferencia": rod_ref,
         "confirmadaRodadaAtual": bool(row[3]),
         "caixa": float(row[4]),
         "patrimonio": float(row[5]),
@@ -1241,12 +1274,14 @@ def salvar_progresso(body: SalvarProgressoBody) -> dict[str, Any]:
             _upsert_escalacao(con, uid, esc, agora)
 
         escalacoes = listar_escalacoes_db(uid, body.temporada)
+        rod_ref = _obter_rodada_referencia_db(con, body.temporada)
 
     return {
         "ok": True,
         "usuarioId": uid,
         "temporada": int(body.temporada),
         "rodadaAtual": int(body.rodadaAtual),
+        "rodadaReferencia": rod_ref,
         "atualizadoEm": agora.isoformat(),
         "totalEscalacoes": len(escalacoes),
     }

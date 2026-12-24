@@ -15,7 +15,12 @@ import {
   construirCaminhoTime,
   parsearRota,
 } from '../state/router';
-import { criarEstadoInicial, processarRodadaRevelada } from '../state/gameStore';
+import {
+  avancarRodadaSemParticipar,
+  criarEstadoInicial,
+  processarRodadaRevelada,
+  sincronizarEstadoComRodadaReferencia,
+} from '../state/gameStore';
 import {
   ADMIN_EMAIL,
   CLUBES_CORACAO_EXTRAS,
@@ -1529,5 +1534,98 @@ describe('Estatísticas (Meu Time, Jogadores e Técnicos)', () => {
       expect(t.vitorias + t.empates + t.derrotas).toBe(t.jogos);
       expect(t.mediaPontos).toBeCloseTo(t.pontosTotal / t.jogos, 1);
     }
+  });
+});
+
+describe('Sincronização obrigatória de rodada com a conta principal', () => {
+  it('avança conta nova criada após a rodada 8 para a rodada 9 com 0 ponto, C$ 100,00 intactos e mercado/clubes atualizados', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const dadosPorRodada: Record<number, DadosRodadaRevelada> = {};
+    for (let r = 1; r <= 8; r++) {
+      dadosPorRodada[r] = JSON.parse(
+        fs.readFileSync(path.join(dataDir, `rodadas/rodada-${String(r).padStart(2, '0')}.json`), 'utf-8')
+      ) as DadosRodadaRevelada;
+    }
+
+    const inicial = criarEstadoInicial(bootstrap);
+    const { proximoEstado, sincronizou, rodadasProcessadas } = sincronizarEstadoComRodadaReferencia(
+      inicial,
+      9,
+      dadosPorRodada,
+      bootstrap
+    );
+
+    expect(sincronizou).toBe(true);
+    expect(rodadasProcessadas).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(proximoEstado.rodadaAtual).toBe(9);
+    // Conta nova não ganhou nem perdeu moeda (continua com C$ 100,00 exatos)
+    expect(proximoEstado.caixa).toBe(100);
+    expect(proximoEstado.escalacaoAtual.titulares).toEqual([]);
+    expect(proximoEstado.escalacaoAtual.idTecnico).toBeNull();
+
+    // Todas as 8 rodadas anteriores têm 0 ponto e 0 variação de patrimônio
+    expect(proximoEstado.historicoRodadas).toHaveLength(8);
+    for (const h of proximoEstado.historicoRodadas) {
+      expect(h.pontosTotal).toBe(0);
+      expect(h.pontosTecnico).toBe(0);
+      expect(h.patrimonioAntes).toBe(100);
+      expect(h.patrimonioDepois).toBe(100);
+      expect(h.variacaoPatrimonio).toBe(0);
+    }
+
+    // Mercado e transferências estão atualizados para a rodada 9 (ex.: Léo Vieira já no Bahia)
+    const bahiaId = bootstrap.clubes.find((c) => c.nome === 'Bahia')!.id;
+    expect(proximoEstado.clubesAtuaisJogadores[166279]).toBe(bahiaId);
+
+    // Verifica que os preços do mercado evoluíram exatamente iguais aos da conta principal
+    let estadoRef = criarEstadoInicial(bootstrap);
+    for (let r = 1; r <= 8; r++) {
+      estadoRef = avancarRodadaSemParticipar(estadoRef, dadosPorRodada[r]!, bootstrap).proximoEstado;
+    }
+    expect(proximoEstado.precosJogadores).toEqual(estadoRef.precosJogadores);
+    expect(proximoEstado.precosTecnicos).toEqual(estadoRef.precosTecnicos);
+  });
+
+  it('apura pontuação real se o usuário confirmou escalação na rodada antes do avanço global', () => {
+    const dataDir = path.resolve(__dirname, '../../public/data');
+    const bootstrapPath = path.join(dataDir, 'bootstrap.json');
+    if (!fs.existsSync(bootstrapPath)) return;
+
+    const bootstrap = JSON.parse(fs.readFileSync(bootstrapPath, 'utf-8')) as BootstrapDados;
+    const r1 = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'rodadas/rodada-01.json'), 'utf-8')
+    ) as DadosRodadaRevelada;
+
+    const jogComPonto = Object.entries(r1.pontuacoesJogadores).find(
+      ([, p]) => p.jogou && p.total > 5
+    );
+    expect(jogComPonto).toBeDefined();
+    const idJog = Number(jogComPonto![0]);
+
+    const estadoConfirmado = {
+      ...criarEstadoInicial(bootstrap),
+      confirmadaRodadaAtual: true,
+      caixa: 90,
+      escalacaoAtual: {
+        formacao: '4-3-3' as const,
+        titulares: [idJog],
+        reservas: {},
+        idTecnico: null,
+      },
+    };
+
+    const { proximoEstado, sincronizou } = sincronizarEstadoComRodadaReferencia(
+      estadoConfirmado,
+      2,
+      { 1: r1 },
+      bootstrap
+    );
+    expect(sincronizou).toBe(true);
+    expect(proximoEstado.rodadaAtual).toBe(2);
+    expect(proximoEstado.historicoRodadas[0]?.pontosTotal).toBe(jogComPonto![1].total);
   });
 });

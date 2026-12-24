@@ -38,6 +38,7 @@ import { ClubBadge, PersonAvatar, PosicaoBadge } from './BrandMark';
 interface PitchViewProps {
   rodadaAtual: number;
   confirmada: boolean;
+  podeAvancarRodada?: boolean;
   carregandoAvanco: boolean;
   escalacao: Escalacao;
   caixa: number;
@@ -89,6 +90,7 @@ function nomeCurto(nome: string): string {
 export function PitchView({
   rodadaAtual,
   confirmada,
+  podeAvancarRodada = true,
   carregandoAvanco,
   escalacao,
   caixa,
@@ -666,20 +668,24 @@ export function PitchView({
           ) : (
             <>
               <div className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500/15 px-4 py-3 text-sm font-bold text-emerald-300 ring-1 ring-emerald-400/35">
-                <CheckCircle2 className="h-4 w-4" />
-                Escalação salva! Você ainda pode editar antes de avançar.
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                {podeAvancarRodada
+                  ? 'Escalação salva! Você ainda pode editar antes de avançar.'
+                  : `Escalação confirmada para a Rodada ${rodadaAtual}! Você ainda pode editar até o fechamento da rodada.`}
               </div>
-              <motion.button
-                type="button"
-                disabled={carregandoAvanco || !validacao.valida}
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.97 }}
-                onClick={onAvancarRodada}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 py-3.5 text-sm font-black text-slate-950 shadow-lg shadow-amber-400/25 hover:bg-amber-300 disabled:opacity-60 transition-colors"
-              >
-                {carregandoAvanco ? 'Apitando o jogo...' : 'Avançar'}
-                <ArrowRight className="h-5 w-5" />
-              </motion.button>
+              {podeAvancarRodada && (
+                <motion.button
+                  type="button"
+                  disabled={carregandoAvanco || !validacao.valida}
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.97 }}
+                  onClick={onAvancarRodada}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-6 py-3.5 text-sm font-black text-slate-950 shadow-lg shadow-amber-400/25 hover:bg-amber-300 disabled:opacity-60 transition-colors"
+                >
+                  {carregandoAvanco ? 'Apitando o jogo...' : 'Avançar'}
+                  <ArrowRight className="h-5 w-5" />
+                </motion.button>
+              )}
             </>
           )}
         </div>
@@ -709,7 +715,14 @@ export function PitchView({
                     Confirmar escalação da Rodada {rodadaAtual}?
                   </h3>
                   <p className="mt-1 text-sm text-slate-300">
-                    Sua escalação ficará salva para a Rodada {rodadaAtual}. Você ainda poderá editar titulares, técnico ou reservas a qualquer momento antes de clicar em <strong>Avançar</strong>.
+                    Sua escalação ficará salva para a Rodada {rodadaAtual}. Você ainda poderá editar titulares, técnico ou reservas a qualquer momento{' '}
+                    {podeAvancarRodada ? (
+                      <>
+                        antes de clicar em <strong>Avançar</strong>.
+                      </>
+                    ) : (
+                      'até o fechamento da rodada.'
+                    )}
                   </p>
                 </div>
               </div>

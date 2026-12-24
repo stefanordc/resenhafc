@@ -41,6 +41,7 @@ import {
   criarEstadoInicial,
   processarRodadaRevelada,
   salvarEstadoLocal,
+  sincronizarEstadoComRodadaReferencia,
   validarImportacaoEstado,
   type EstadoJogo,
 } from './state/gameStore';
@@ -508,9 +509,9 @@ export function App() {
         throw new Error(`Falha ao carregar dados iniciais (HTTP ${resp.status}).`);
       }
       const dataBase = (await resp.json()) as BootstrapDados;
-      const salvoLocal = carregarEstadoLocal(dataBase);
       const sessaoAtual = carregarSessaoLocal();
       const uidAtual = sessaoAtual?.usuarioId ?? carregarUsuarioId();
+      const salvoLocal = carregarEstadoLocal(dataBase, uidAtual);
       setUsuarioId(uidAtual);
 
       // Libera a interface IMEDIATAMENTE com os dados em cache/CDN sem bloquear na rede
@@ -588,8 +589,6 @@ export function App() {
 
                 if (localVazio || !localMaisAvancado) {
                   estadoFinal = estDb;
-                  setEstado(estDb);
-                  ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(estDb);
                 } else {
                   precisaSubirLocal = true;
                 }
@@ -605,6 +604,50 @@ export function App() {
               }
             }
 
+            // Garante obrigatoriamente que o usuário esteja na mesma rodada da conta principal
+            const rodRef =
+              typeof progressoDb.rodadaReferencia === 'number' && progressoDb.rodadaReferencia >= 1
+                ? progressoDb.rodadaReferencia
+                : 1;
+            if (rodRef > estadoFinal.rodadaAtual) {
+              const faltantes: number[] = [];
+              for (
+                let r = estadoFinal.rodadaAtual;
+                r < rodRef && r <= APP_CONFIG.season.totalRounds;
+                r++
+              ) {
+                if (!estadoFinal.rodadasReveladas[r]) {
+                  faltantes.push(r);
+                }
+              }
+              const baixadas = await Promise.all(
+                faltantes.map(async (r) => {
+                  const arq = `/data/rodadas/rodada-${String(r).padStart(2, '0')}.json`;
+                  const rResp = await fetch(arq);
+                  if (!rResp.ok) throw new Error(`Falha ao carregar Rodada ${r}`);
+                  return (await rResp.json()) as DadosRodadaRevelada;
+                })
+              );
+              const mapaDados: Record<number, DadosRodadaRevelada> = {
+                ...estadoFinal.rodadasReveladas,
+              };
+              for (const d of baixadas) {
+                mapaDados[d.rodada] = d;
+              }
+              const { proximoEstado, sincronizou } = sincronizarEstadoComRodadaReferencia(
+                estadoFinal,
+                rodRef,
+                mapaDados,
+                dataAtualizado
+              );
+              if (sincronizou) {
+                estadoFinal = proximoEstado;
+                precisaSubirLocal = true;
+              }
+            }
+
+            setEstado(estadoFinal);
+            ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(estadoFinal);
             setStatusBanco('salvo');
             if (precisaSubirLocal) {
               void persistirNoBanco(estadoFinal, dataAtualizado, uidAtual, {
@@ -654,12 +697,12 @@ export function App() {
     return () => globalThis.clearTimeout(t);
   }, [usuarioLogado]);
 
-  // Salva automaticamente no localStorage a cada mudança de estado
+  // Salva automaticamente no localStorage separado por usuário a cada mudança de estado
   useEffect(() => {
     if (estado) {
-      salvarEstadoLocal(estado);
+      salvarEstadoLocal(estado, usuarioId);
     }
-  }, [estado]);
+  }, [estado, usuarioId]);
 
   // Auto-save silencioso no MotherDuck (debounced 1,2s) sempre que a escalação mudar
   useEffect(() => {
@@ -1412,6 +1455,10 @@ export function App() {
 
   const handleAvancarRodada = useCallback(async () => {
     if (!estado || !bootstrap || !estado.confirmadaRodadaAtual) return;
+    if (!ehAdmin) {
+      mostrarToast('A rodada avança automaticamente conforme o calendário oficial do campeonato.', 'erro');
+      return;
+    }
     setCarregandoAvanco(true);
     try {
       const dadosRod = await buscarDadosRodada(estado.rodadaAtual);
@@ -1468,7 +1515,7 @@ export function App() {
     } finally {
       setCarregandoAvanco(false);
     }
-  }, [estado, bootstrap, buscarDadosRodada, usuarioId, persistirNoBanco, mostrarToast]);
+  }, [estado, bootstrap, ehAdmin, buscarDadosRodada, usuarioId, persistirNoBanco, mostrarToast]);
 
   const handleAbrirMercadoPosicao = useCallback(
     (pos: Posicao | 'LAT' | 'TEC', isReserva = false, teto?: number) => {
@@ -1544,30 +1591,68 @@ export function App() {
         }
         setApiAdminConectada(true);
 
+        let estadoBase: EstadoJogo | null = null;
         if (progressoDb.encontrado && progressoDb.estado) {
           const validado = validarImportacaoEstado(JSON.stringify(progressoDb.estado), bootstrap);
           if (validado.ok) {
-            setEstado(validado.estado);
-            ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(validado.estado);
-            setStatusBanco('salvo');
-            return;
+            estadoBase = validado.estado;
+          }
+        }
+        if (!estadoBase) {
+          estadoBase = criarEstadoInicial(bootstrap);
+        }
+
+        // Sincroniza obrigatoriamente até a rodada atual da conta principal
+        const rodRef =
+          typeof progressoDb.rodadaReferencia === 'number' && progressoDb.rodadaReferencia >= 1
+            ? progressoDb.rodadaReferencia
+            : 1;
+        let sincronizouRef = false;
+        if (rodRef > estadoBase.rodadaAtual) {
+          const faltantes: number[] = [];
+          for (
+            let r = estadoBase.rodadaAtual;
+            r < rodRef && r <= APP_CONFIG.season.totalRounds;
+            r++
+          ) {
+            if (!estadoBase.rodadasReveladas[r]) {
+              faltantes.push(r);
+            }
+          }
+          const baixadas = await Promise.all(faltantes.map((r) => buscarDadosRodada(r)));
+          const mapaDados: Record<number, DadosRodadaRevelada> = {
+            ...estadoBase.rodadasReveladas,
+          };
+          for (const d of baixadas) {
+            mapaDados[d.rodada] = d;
+          }
+          const resSync = sincronizarEstadoComRodadaReferencia(
+            estadoBase,
+            rodRef,
+            mapaDados,
+            bootstrap
+          );
+          if (resSync.sincronizou) {
+            estadoBase = resSync.proximoEstado;
+            sincronizouRef = true;
           }
         }
 
-        if (novoUsuarioId) {
-          const inicial = criarEstadoInicial(bootstrap);
-          setEstado(inicial);
-          ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(inicial);
-          setStatusBanco('salvo');
-        } else {
-          setStatusBanco('salvo');
+        setEstado(estadoBase);
+        ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(estadoBase);
+        setStatusBanco('salvo');
+
+        if (sincronizouRef || (!progressoDb.encontrado && novoUsuarioId)) {
+          void persistirNoBanco(estadoBase, bootstrap, uidAlvo, {
+            incluirTodoHistorico: true,
+          });
         }
       } catch {
         setApiAdminConectada(false);
         setStatusBanco('offline');
       }
     },
-    [bootstrap, usuarioId, calcularAssinaturaEscalacao]
+    [bootstrap, usuarioId, buscarDadosRodada, calcularAssinaturaEscalacao, persistirNoBanco]
   );
 
   const pendenteSincronizarUidRef = useRef<string | null>(null);
@@ -2152,13 +2237,15 @@ export function App() {
                     >
                       Ver histórico completo
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleReiniciar}
-                      className="rounded-xl bg-white/10 px-5 py-2.5 text-sm font-bold text-white hover:bg-white/15"
-                    >
-                      Jogar novamente
-                    </button>
+                    {ehAdmin && (
+                      <button
+                        type="button"
+                        onClick={handleReiniciar}
+                        className="rounded-xl bg-white/10 px-5 py-2.5 text-sm font-bold text-white hover:bg-white/15"
+                      >
+                        Jogar novamente
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -2167,6 +2254,7 @@ export function App() {
                     <PitchView
                       rodadaAtual={estado.rodadaAtual}
                       confirmada={estado.confirmadaRodadaAtual}
+                      podeAvancarRodada={ehAdmin}
                       carregandoAvanco={carregandoAvanco}
                       escalacao={estado.escalacaoAtual}
                       caixa={estado.caixa}
