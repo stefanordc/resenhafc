@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -53,28 +53,57 @@ import {
   type StatusSincronizacaoBanco,
 } from './state/dbSync';
 import { BrandMark } from './components/BrandMark';
-import { PitchView } from './components/PitchView';
-import { MarketPanel, type FiltroPosicaoMercado } from './components/MarketPanel';
-import { PlayerModal } from './components/PlayerModal';
-import { MatchesTab } from './components/MatchesTab';
-import { RoundResultView } from './components/RoundResultView';
-import { HistoryTab } from './components/HistoryTab';
-import { EstatisticasTab } from './components/EstatisticasTab';
-import { HomeTab } from './components/HomeTab';
-import { LigasTab } from './components/LigasTab';
-import { RulesTab } from './components/RulesTab';
-import {
-  EditorJogadoresTab,
-  type EdicaoJogador,
-  type EdicaoTecnico,
-} from './components/EditorJogadoresTab';
+import type { FiltroPosicaoMercado } from './components/MarketPanel';
+import type { EdicaoJogador, EdicaoTecnico } from './components/EditorJogadoresTab';
 import type {
   RegistroIndisponibilidade,
   StatusDisponibilidade,
 } from './engine/editorHelpers';
 import { AuthScreen } from './components/AuthScreen';
-import { UserMenuButton, UserProfileModal } from './components/UserProfileModal';
-import { TeamBuilderModal } from './components/TeamBuilderModal';
+
+// Code-splitting das abas e modais pesados para que a tela de login abra instantaneamente
+const PitchView = lazy(() =>
+  import('./components/PitchView').then((m) => ({ default: m.PitchView }))
+);
+const MarketPanel = lazy(() =>
+  import('./components/MarketPanel').then((m) => ({ default: m.MarketPanel }))
+);
+const PlayerModal = lazy(() =>
+  import('./components/PlayerModal').then((m) => ({ default: m.PlayerModal }))
+);
+const MatchesTab = lazy(() =>
+  import('./components/MatchesTab').then((m) => ({ default: m.MatchesTab }))
+);
+const RoundResultView = lazy(() =>
+  import('./components/RoundResultView').then((m) => ({ default: m.RoundResultView }))
+);
+const HistoryTab = lazy(() =>
+  import('./components/HistoryTab').then((m) => ({ default: m.HistoryTab }))
+);
+const EstatisticasTab = lazy(() =>
+  import('./components/EstatisticasTab').then((m) => ({ default: m.EstatisticasTab }))
+);
+const HomeTab = lazy(() =>
+  import('./components/HomeTab').then((m) => ({ default: m.HomeTab }))
+);
+const LigasTab = lazy(() =>
+  import('./components/LigasTab').then((m) => ({ default: m.LigasTab }))
+);
+const RulesTab = lazy(() =>
+  import('./components/RulesTab').then((m) => ({ default: m.RulesTab }))
+);
+const EditorJogadoresTab = lazy(() =>
+  import('./components/EditorJogadoresTab').then((m) => ({ default: m.EditorJogadoresTab }))
+);
+const UserMenuButton = lazy(() =>
+  import('./components/UserProfileModal').then((m) => ({ default: m.UserMenuButton }))
+);
+const UserProfileModal = lazy(() =>
+  import('./components/UserProfileModal').then((m) => ({ default: m.UserProfileModal }))
+);
+const TeamBuilderModal = lazy(() =>
+  import('./components/TeamBuilderModal').then((m) => ({ default: m.TeamBuilderModal }))
+);
 import {
   carregarSessaoLocal,
   encerrarSessaoLocal,
@@ -139,6 +168,18 @@ function aplicarEdicoesNoBootstrap(
         })
       : base.tecnicos,
   };
+}
+
+function TabLoadingFallback() {
+  return (
+    <div className="space-y-4 animate-pulse py-2">
+      <div className="h-28 rounded-2xl bg-white/5 border border-white/10" />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-6 h-80 rounded-3xl bg-emerald-950/40 border border-emerald-500/15" />
+        <div className="lg:col-span-6 h-80 rounded-3xl bg-white/5 border border-white/10" />
+      </div>
+    </div>
+  );
 }
 
 function LoadingSkeleton() {
@@ -386,6 +427,7 @@ export function App() {
 
   useEffect(() => {
     setRodadaDisponibilidadeEditor(rodadaAtualAtiva);
+    if (!usuarioLogado) return;
     let cancelado = false;
     void (async () => {
       const mapa = await carregarDisponibilidadeRodada(rodadaAtualAtiva);
@@ -396,7 +438,7 @@ export function App() {
     return () => {
       cancelado = true;
     };
-  }, [rodadaAtualAtiva, carregarDisponibilidadeRodada]);
+  }, [rodadaAtualAtiva, usuarioLogado, carregarDisponibilidadeRodada]);
 
   // Carrega indisponíveis da rodada selecionada na aba Editar -> Disponibilidade
   useEffect(() => {
@@ -465,104 +507,125 @@ export function App() {
       if (!resp.ok) {
         throw new Error(`Falha ao carregar dados iniciais (HTTP ${resp.status}).`);
       }
-      let data = (await resp.json()) as BootstrapDados;
-      let apiAtiva = false;
-      try {
-        const [respEd, respTec] = await Promise.all([
-          fetch('/api/jogadores/edicoes'),
-          fetch('/api/tecnicos/edicoes').catch(() => null),
-        ]);
-        if (respEd.ok) {
-          const payload = (await respEd.json()) as { edicoes?: EdicaoJogador[] };
-          const mapa: Record<number, EdicaoJogador> = {};
-          for (const ed of payload.edicoes ?? []) {
-            if (ed.idJogador && ed.nomeExibicao && ed.posicaoExibicao) {
-              mapa[ed.idJogador] = ed;
-            }
-          }
-          const mapaTec: Record<number, EdicaoTecnico> = {};
-          if (respTec && respTec.ok) {
-            const payloadTec = (await respTec.json()) as { edicoes?: EdicaoTecnico[] };
-            for (const edT of payloadTec.edicoes ?? []) {
-              if (edT.idTecnico && edT.nomeExibicao) {
-                mapaTec[edT.idTecnico] = edT;
-              }
-            }
-          }
-          setEdicoesJogadores(mapa);
-          setEdicoesTecnicos(mapaTec);
-          apiAtiva = true;
-          data = aplicarEdicoesNoBootstrap(data, mapa, mapaTec);
-        }
-      } catch {
-        apiAtiva = false;
-      }
-
-      setBootstrap(data);
-      const salvoLocal = carregarEstadoLocal(data);
-      const uidAtual = carregarUsuarioId();
+      const dataBase = (await resp.json()) as BootstrapDados;
+      const salvoLocal = carregarEstadoLocal(dataBase);
+      const sessaoAtual = carregarSessaoLocal();
+      const uidAtual = sessaoAtual?.usuarioId ?? carregarUsuarioId();
       setUsuarioId(uidAtual);
 
-      let estadoFinal = salvoLocal;
-      let precisaSubirLocal = false;
+      // Libera a interface IMEDIATAMENTE com os dados em cache/CDN sem bloquear na rede
+      setBootstrap(dataBase);
+      setEstado(salvoLocal);
+      ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(salvoLocal);
+      prontoParaAutoSalvarRef.current = true;
+      setCarregando(false);
 
-      try {
-        const progressoDb = await buscarProgressoBanco(uidAtual);
-        if (progressoDb?.ok) {
-          apiAtiva = true;
+      // Sincronização em segundo plano (não bloqueia a abertura do site nem o login)
+      void (async () => {
+        try {
+          if (!sessaoAtual) {
+            // Apenas aquece o servidor silenciosamente enquanto o usuário digita login/senha
+            const respWarm = await fetch('/api/health').catch(() => null);
+            if (respWarm?.ok) {
+              setApiAdminConectada(true);
+            }
+            return;
+          }
 
-          if (progressoDb.encontrado && progressoDb.estado) {
-            const validadoDb = validarImportacaoEstado(JSON.stringify(progressoDb.estado), data);
-            if (validadoDb.ok) {
-              const estDb = validadoDb.estado;
-              const localVazio =
-                salvoLocal.rodadaAtual === 1 &&
-                salvoLocal.historicoRodadas.length === 0 &&
-                salvoLocal.escalacaoAtual.titulares.length === 0 &&
-                salvoLocal.escalacaoAtual.idTecnico === null;
-              const localMaisAvancado =
-                salvoLocal.historicoRodadas.length > estDb.historicoRodadas.length ||
-                salvoLocal.rodadaAtual > estDb.rodadaAtual;
+          const [respEd, respTec, progressoDb] = await Promise.all([
+            fetch('/api/jogadores/edicoes').catch(() => null),
+            fetch('/api/tecnicos/edicoes').catch(() => null),
+            buscarProgressoBanco(uidAtual).catch(() => null),
+          ]);
 
-              if (localVazio || !localMaisAvancado) {
-                estadoFinal = estDb;
-              } else {
+          let apiAtiva = false;
+          let dataAtualizado = dataBase;
+
+          if (respEd && respEd.ok) {
+            const payload = (await respEd.json()) as { edicoes?: EdicaoJogador[] };
+            const mapa: Record<number, EdicaoJogador> = {};
+            for (const ed of payload.edicoes ?? []) {
+              if (ed.idJogador && ed.nomeExibicao && ed.posicaoExibicao) {
+                mapa[ed.idJogador] = ed;
+              }
+            }
+            const mapaTec: Record<number, EdicaoTecnico> = {};
+            if (respTec && respTec.ok) {
+              const payloadTec = (await respTec.json()) as { edicoes?: EdicaoTecnico[] };
+              for (const edT of payloadTec.edicoes ?? []) {
+                if (edT.idTecnico && edT.nomeExibicao) {
+                  mapaTec[edT.idTecnico] = edT;
+                }
+              }
+            }
+            setEdicoesJogadores(mapa);
+            setEdicoesTecnicos(mapaTec);
+            apiAtiva = true;
+            dataAtualizado = aplicarEdicoesNoBootstrap(dataBase, mapa, mapaTec);
+            setBootstrap(dataAtualizado);
+          }
+
+          if (progressoDb?.ok) {
+            apiAtiva = true;
+            let estadoFinal = salvoLocal;
+            let precisaSubirLocal = false;
+
+            if (progressoDb.encontrado && progressoDb.estado) {
+              const validadoDb = validarImportacaoEstado(
+                JSON.stringify(progressoDb.estado),
+                dataAtualizado
+              );
+              if (validadoDb.ok) {
+                const estDb = validadoDb.estado;
+                const localVazio =
+                  salvoLocal.rodadaAtual === 1 &&
+                  salvoLocal.historicoRodadas.length === 0 &&
+                  salvoLocal.escalacaoAtual.titulares.length === 0 &&
+                  salvoLocal.escalacaoAtual.idTecnico === null;
+                const localMaisAvancado =
+                  salvoLocal.historicoRodadas.length > estDb.historicoRodadas.length ||
+                  salvoLocal.rodadaAtual > estDb.rodadaAtual;
+
+                if (localVazio || !localMaisAvancado) {
+                  estadoFinal = estDb;
+                  setEstado(estDb);
+                  ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(estDb);
+                } else {
+                  precisaSubirLocal = true;
+                }
+              }
+            } else {
+              const temDadosLocais =
+                salvoLocal.rodadaAtual > 1 ||
+                salvoLocal.historicoRodadas.length > 0 ||
+                salvoLocal.escalacaoAtual.titulares.length > 0 ||
+                salvoLocal.escalacaoAtual.idTecnico !== null;
+              if (temDadosLocais) {
                 precisaSubirLocal = true;
               }
             }
-          } else {
-            const temDadosLocais =
-              salvoLocal.rodadaAtual > 1 ||
-              salvoLocal.historicoRodadas.length > 0 ||
-              salvoLocal.escalacaoAtual.titulares.length > 0 ||
-              salvoLocal.escalacaoAtual.idTecnico !== null;
-            if (temDadosLocais) {
-              precisaSubirLocal = true;
+
+            setStatusBanco('salvo');
+            if (precisaSubirLocal) {
+              void persistirNoBanco(estadoFinal, dataAtualizado, uidAtual, {
+                incluirTodoHistorico: true,
+              });
             }
+          } else {
+            setStatusBanco('offline');
           }
-          setStatusBanco('salvo');
-        } else {
+
+          setApiAdminConectada(apiAtiva);
+        } catch {
           setStatusBanco('offline');
         }
-      } catch {
-        setStatusBanco('offline');
-      }
-
-      setApiAdminConectada(apiAtiva);
-      setEstado(estadoFinal);
-      ultimaAssinaturaSalvaRef.current = calcularAssinaturaEscalacao(estadoFinal);
-      prontoParaAutoSalvarRef.current = true;
-
-      if (apiAtiva && precisaSubirLocal) {
-        void persistirNoBanco(estadoFinal, data, uidAtual, { incluirTodoHistorico: true });
-      }
+      })();
     } catch (err) {
       setErroCarga(
         err instanceof Error
           ? err.message
           : 'Não foi possível conectar aos dados do campeonato.'
       );
-    } finally {
       setCarregando(false);
     }
   }, [calcularAssinaturaEscalacao, persistirNoBanco]);
@@ -570,6 +633,26 @@ export function App() {
   useEffect(() => {
     void carregarBootstrap();
   }, [carregarBootstrap]);
+
+  // Pré-carrega os chunks principais em tempo ocioso enquanto o usuário está no login
+  useEffect(() => {
+    if (usuarioLogado) return;
+    const precarregar = () => {
+      void import('./components/HomeTab');
+      void import('./components/PitchView');
+      void import('./components/UserProfileModal');
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(precarregar, { timeout: 2000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const t = globalThis.setTimeout(precarregar, 600);
+    return () => globalThis.clearTimeout(t);
+  }, [usuarioLogado]);
 
   // Salva automaticamente no localStorage a cada mudança de estado
   useEffect(() => {
@@ -1487,6 +1570,8 @@ export function App() {
     [bootstrap, usuarioId, calcularAssinaturaEscalacao]
   );
 
+  const pendenteSincronizarUidRef = useRef<string | null>(null);
+
   const handleAutenticado = useCallback(
     (usuario: UsuarioAutenticado, manterConectado: boolean) => {
       salvarSessaoLocal(usuario, manterConectado);
@@ -1496,10 +1581,24 @@ export function App() {
       setAba('inicio');
       const primeiroNome = usuario.nome.trim().split(/\s+/)[0] || usuario.nome;
       mostrarToast(`Bem-vindo à resenha, ${primeiroNome}!`);
-      void handleCarregarDoBanco(uid);
+      if (bootstrap) {
+        void handleCarregarDoBanco(uid);
+        void carregarEdicoesApi();
+      } else {
+        pendenteSincronizarUidRef.current = uid;
+      }
     },
-    [handleCarregarDoBanco, mostrarToast]
+    [bootstrap, handleCarregarDoBanco, carregarEdicoesApi, mostrarToast]
   );
+
+  // Caso o usuário conclua o login antes do bootstrap terminar, sincroniza assim que carregar
+  useEffect(() => {
+    if (!bootstrap || !pendenteSincronizarUidRef.current) return;
+    const uid = pendenteSincronizarUidRef.current;
+    pendenteSincronizarUidRef.current = null;
+    void handleCarregarDoBanco(uid);
+    void carregarEdicoesApi();
+  }, [bootstrap, handleCarregarDoBanco, carregarEdicoesApi]);
 
   const handleLogout = useCallback(() => {
     setModalPerfilAba(null);
@@ -1803,6 +1902,33 @@ export function App() {
     [edicoesJogadores, edicoesTecnicos, ehAdmin, usuarioLogado?.email, mostrarToast]
   );
 
+  // Tela de login/cadastro abre INSTANTANEAMENTE sem esperar bootstrap ou API
+  if (!usuarioLogado) {
+    return (
+      <AuthScreen
+        clubes={bootstrap?.clubes ?? []}
+        onAutenticado={handleAutenticado}
+      />
+    );
+  }
+
+  // Criação obrigatória do time também abre imediatamente após cadastro
+  if (!usuarioLogado.timeCriado) {
+    return (
+      <Suspense fallback={<LoadingSkeleton />}>
+        <TeamBuilderModal
+          usuario={usuarioLogado}
+          obrigatorio
+          onTimeSalvo={(atualizado) => {
+            setUsuarioLogado(atualizado);
+            mostrarToast(`Time "${atualizado.nomeTime}" criado com sucesso!`);
+          }}
+          onLogout={handleLogout}
+        />
+      </Suspense>
+    );
+  }
+
   if (carregando) {
     return <LoadingSkeleton />;
   }
@@ -1826,24 +1952,6 @@ export function App() {
           </button>
         </div>
       </div>
-    );
-  }
-
-  if (!usuarioLogado) {
-    return <AuthScreen clubes={bootstrap.clubes} onAutenticado={handleAutenticado} />;
-  }
-
-  if (!usuarioLogado.timeCriado) {
-    return (
-      <TeamBuilderModal
-        usuario={usuarioLogado}
-        obrigatorio
-        onTimeSalvo={(atualizado) => {
-          setUsuarioLogado(atualizado);
-          mostrarToast(`Time "${atualizado.nomeTime}" criado com sucesso!`);
-        }}
-        onLogout={handleLogout}
-      />
     );
   }
 
@@ -1964,17 +2072,24 @@ export function App() {
             <span className="hidden xs:inline-flex rounded-xl bg-emerald-500/15 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-black text-emerald-300 ring-1 ring-emerald-400/30 whitespace-nowrap">
               {formatCurrency(patrimonio, true)}
             </span>
-            <UserMenuButton
-              usuario={usuarioLogado}
-              onAbrirConfiguracoes={(abaIni) => setModalPerfilAba(abaIni)}
-              onLogout={handleLogout}
-            />
+            <Suspense
+              fallback={
+                <div className="h-9 w-9 rounded-full bg-white/10 animate-pulse" />
+              }
+            >
+              <UserMenuButton
+                usuario={usuarioLogado}
+                onAbrirConfiguracoes={(abaIni) => setModalPerfilAba(abaIni)}
+                onLogout={handleLogout}
+              />
+            </Suspense>
           </div>
         </div>
       </header>
 
       {/* Conteúdo principal (sem AnimatePresence mode="wait" bloqueante para evitar tela travada) */}
       <main className="app-container pt-3 sm:pt-5 xl:pt-6">
+        <Suspense fallback={<TabLoadingFallback />}>
         {aba === 'inicio' && (
           <div>
             <HomeTab
@@ -2297,6 +2412,7 @@ export function App() {
             />
           </div>
         )}
+        </Suspense>
       </main>
 
       {/* Barra inferior mobile e tablet */}
@@ -2328,79 +2444,81 @@ export function App() {
       </nav>
 
       {/* Modal de Ficha do Jogador ou Técnico */}
-      <AnimatePresence>
-        {(fichaJog || fichaTec) && (
-          <PlayerModal
-            jogador={fichaJog}
-            tecnico={fichaTec}
-            clube={
-              fichaJog
-                ? clubesPorId.get(
-                    estado.clubesAtuaisJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
-                  )
-                : fichaTec
+      <Suspense fallback={null}>
+        <AnimatePresence>
+          {(fichaJog || fichaTec) && (
+            <PlayerModal
+              jogador={fichaJog}
+              tecnico={fichaTec}
+              clube={
+                fichaJog
                   ? clubesPorId.get(
-                      estado.clubesAtuaisTecnicos[fichaTec.id] ?? fichaTec.idClubeInicial
+                      estado.clubesAtuaisJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
                     )
-                  : undefined
-            }
-            proximoConfronto={
-              fichaJog
-                ? proximosConfrontos.get(
-                    estado.clubesAtuaisJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
-                  )
-                : fichaTec
+                  : fichaTec
+                    ? clubesPorId.get(
+                        estado.clubesAtuaisTecnicos[fichaTec.id] ?? fichaTec.idClubeInicial
+                      )
+                    : undefined
+              }
+              proximoConfronto={
+                fichaJog
                   ? proximosConfrontos.get(
-                      estado.clubesAtuaisTecnicos[fichaTec.id] ?? fichaTec.idClubeInicial
+                      estado.clubesAtuaisJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
                     )
-                  : undefined
-            }
-            precoAtual={
-              fichaJog
-                ? (estado.precosJogadores[fichaJog.id] ?? fichaJog.precoInicial)
-                : fichaTec
-                  ? (estado.precosTecnicos[fichaTec.id] ?? fichaTec.precoInicial)
-                  : 0
-            }
-            kValorizacao={bootstrap.calibracao.kValorizacao}
-            rodadasReveladas={estado.rodadasReveladas}
-            onClose={() => {
-              setFichaJogadorId(null);
-              setFichaTecnicoId(null);
+                  : fichaTec
+                    ? proximosConfrontos.get(
+                        estado.clubesAtuaisTecnicos[fichaTec.id] ?? fichaTec.idClubeInicial
+                      )
+                    : undefined
+              }
+              precoAtual={
+                fichaJog
+                  ? (estado.precosJogadores[fichaJog.id] ?? fichaJog.precoInicial)
+                  : fichaTec
+                    ? (estado.precosTecnicos[fichaTec.id] ?? fichaTec.precoInicial)
+                    : 0
+              }
+              kValorizacao={bootstrap.calibracao.kValorizacao}
+              rodadasReveladas={estado.rodadasReveladas}
+              onClose={() => {
+                setFichaJogadorId(null);
+                setFichaTecnicoId(null);
+              }}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* Modal de Configurações da Conta (dados pessoais) */}
+        {modalPerfilAba === 'conta' && (
+          <UserProfileModal
+            usuario={usuarioLogado}
+            clubes={bootstrap.clubes}
+            abaInicial="conta"
+            onClose={() => setModalPerfilAba(null)}
+            onAbrirEditorTime={() => setModalPerfilAba('time')}
+            onUsuarioAtualizado={(atualizado) => {
+              setUsuarioLogado(atualizado);
+              mostrarToast('Informações da conta atualizadas com sucesso!');
             }}
+            onLogout={handleLogout}
           />
         )}
-      </AnimatePresence>
 
-      {/* Modal de Configurações da Conta (dados pessoais) */}
-      {modalPerfilAba === 'conta' && (
-        <UserProfileModal
-          usuario={usuarioLogado}
-          clubes={bootstrap.clubes}
-          abaInicial="conta"
-          onClose={() => setModalPerfilAba(null)}
-          onAbrirEditorTime={() => setModalPerfilAba('time')}
-          onUsuarioAtualizado={(atualizado) => {
-            setUsuarioLogado(atualizado);
-            mostrarToast('Informações da conta atualizadas com sucesso!');
-          }}
-          onLogout={handleLogout}
-        />
-      )}
-
-      {/* Modal de Edição do Time (mesma tela de 5 abas da criação obrigatória) */}
-      {modalPerfilAba === 'time' && (
-        <TeamBuilderModal
-          usuario={usuarioLogado}
-          obrigatorio={false}
-          onClose={() => setModalPerfilAba(null)}
-          onTimeSalvo={(atualizado) => {
-            setUsuarioLogado(atualizado);
-            mostrarToast(`Time "${atualizado.nomeTime}" salvo com sucesso!`);
-          }}
-          onLogout={handleLogout}
-        />
-      )}
+        {/* Modal de Edição do Time (mesma tela de 5 abas da criação obrigatória) */}
+        {modalPerfilAba === 'time' && (
+          <TeamBuilderModal
+            usuario={usuarioLogado}
+            obrigatorio={false}
+            onClose={() => setModalPerfilAba(null)}
+            onTimeSalvo={(atualizado) => {
+              setUsuarioLogado(atualizado);
+              mostrarToast(`Time "${atualizado.nomeTime}" salvo com sucesso!`);
+            }}
+            onLogout={handleLogout}
+          />
+        )}
+      </Suspense>
 
       {/* Toast flutuante */}
       <AnimatePresence>

@@ -2,6 +2,29 @@ import { normalizarUsuarioId } from './dbSync';
 
 export const ADMIN_EMAIL = 'stefanobrunofaria@gmail.com';
 
+export const CLUBES_SERIE_A_FALLBACK = [
+  'Athletico-PR',
+  'Atlético',
+  'Bahia',
+  'Botafogo',
+  'Bragantino',
+  'Chapecoense',
+  'Corinthians',
+  'Coritiba',
+  'Cruzeiro',
+  'Flamengo',
+  'Fluminense',
+  'Grêmio',
+  'Internacional',
+  'Mirassol',
+  'Palmeiras',
+  'Remo',
+  'Santos',
+  'São Paulo',
+  'Vasco',
+  'Vitória',
+] as const;
+
 export const CLUBES_CORACAO_EXTRAS = [
   'Novorizontino',
   'Vila Nova-GO',
@@ -15,8 +38,12 @@ export const CLUBES_CORACAO_EXTRAS = [
 
 export function listarClubesCoracao(clubes: Array<{ nome: string }>): string[] {
   const vistos = new Map<string, string>();
-  for (const c of clubes) {
-    const nome = c.nome.trim();
+  const base =
+    clubes.length > 0
+      ? clubes.map((c) => c.nome)
+      : [...CLUBES_SERIE_A_FALLBACK];
+  for (const nomeBruto of base) {
+    const nome = nomeBruto.trim();
     if (!nome) continue;
     vistos.set(nome.toLowerCase(), nome);
   }

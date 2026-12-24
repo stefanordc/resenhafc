@@ -81,229 +81,184 @@ DB_NAME = os.environ.get("MOTHERDUCK_DB", "futebol")
 
 _LOCK = threading.Lock()
 _CON: duckdb.DuckDBPyConnection | None = None
+_SCHEMA_INICIALIZADO = False
+
+
+def _garantir_schema(con: duckdb.DuckDBPyConnection) -> None:
+    global _SCHEMA_INICIALIZADO
+    if _SCHEMA_INICIALIZADO:
+        return
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS resenha_fc_jogadores (
+            id_jogador BIGINT PRIMARY KEY,
+            nome_exibicao VARCHAR,
+            posicao_exibicao VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_tecnicos (
+            id_tecnico BIGINT PRIMARY KEY,
+            nome_exibicao VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_pontuacoes_rodada (
+            id_registro VARCHAR PRIMARY KEY,
+            rodada INTEGER,
+            pontos DOUBLE,
+            patrimonio DOUBLE,
+            criado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_escalacoes (
+            id_registro VARCHAR PRIMARY KEY,
+            usuario_id VARCHAR,
+            temporada INTEGER,
+            rodada INTEGER,
+            status VARCHAR,
+            formacao VARCHAR,
+            titulares_json VARCHAR,
+            titulares_nomes_json VARCHAR,
+            reservas_json VARCHAR,
+            id_tecnico BIGINT,
+            nome_tecnico VARCHAR,
+            custo_total DOUBLE,
+            caixa DOUBLE,
+            patrimonio DOUBLE,
+            pontos_total DOUBLE,
+            pontos_tecnico DOUBLE,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_progresso (
+            usuario_id VARCHAR PRIMARY KEY,
+            temporada INTEGER,
+            rodada_atual INTEGER,
+            confirmada_rodada_atual BOOLEAN,
+            caixa DOUBLE,
+            patrimonio DOUBLE,
+            pontos_acumulados DOUBLE,
+            estado_json VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_disponibilidade (
+            id_registro VARCHAR PRIMARY KEY,
+            temporada INTEGER,
+            rodada INTEGER,
+            id_jogador BIGINT,
+            status VARCHAR,
+            motivo VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_usuarios (
+            usuario_id VARCHAR PRIMARY KEY,
+            nome VARCHAR NOT NULL,
+            email VARCHAR NOT NULL,
+            data_nascimento VARCHAR,
+            clube_coracao VARCHAR,
+            whatsapp VARCHAR,
+            senha_hash VARCHAR NOT NULL,
+            foto_url VARCHAR,
+            nome_time VARCHAR,
+            sigla_time VARCHAR,
+            escudo_cor_primaria VARCHAR,
+            escudo_cor_secundaria VARCHAR,
+            escudo_url VARCHAR,
+            is_admin BOOLEAN DEFAULT FALSE,
+            primeiro_acesso BOOLEAN DEFAULT FALSE,
+            auth_provider VARCHAR DEFAULT 'local',
+            google_sub VARCHAR,
+            time_criado BOOLEAN DEFAULT FALSE,
+            uniforme_formato VARCHAR DEFAULT 'listrada_vertical',
+            escudo_modelo INTEGER DEFAULT 1,
+            uniforme_cor_primaria VARCHAR DEFAULT '#16A34A',
+            uniforme_cor_secundaria VARCHAR DEFAULT '#EAB308',
+            uniforme_cor_gola VARCHAR DEFAULT '#EAB308',
+            uniforme_cor_calcao VARCHAR DEFAULT '#16A34A',
+            patrocinador_id VARCHAR DEFAULT 'nenhum',
+            criado_em TIMESTAMP,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_ligas (
+            liga_id VARCHAR PRIMARY KEY,
+            nome VARCHAR NOT NULL,
+            tipo VARCHAR NOT NULL,
+            codigo_convite VARCHAR NOT NULL,
+            criador_usuario_id VARCHAR NOT NULL,
+            rodada_inicio INTEGER NOT NULL,
+            duracao_rodadas INTEGER NOT NULL,
+            rodada_fim INTEGER NOT NULL,
+            max_participantes INTEGER,
+            criado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_liga_membros (
+            liga_id VARCHAR NOT NULL,
+            usuario_id VARCHAR NOT NULL,
+            entrou_em TIMESTAMP,
+            PRIMARY KEY (liga_id, usuario_id)
+        );
+        """
+    )
+
+    # Garante a conta administradora padrão com definição de senha no primeiro acesso
+    admin_existe = con.execute(
+        "SELECT usuario_id FROM resenha_fc_usuarios WHERE LOWER(email) = ?",
+        [ADMIN_EMAIL],
+    ).fetchone()
+    if not admin_existe:
+        agora_seed = datetime.now(timezone.utc).replace(tzinfo=None)
+        con.execute(
+            """
+            INSERT INTO resenha_fc_usuarios (
+                usuario_id, nome, email, data_nascimento, clube_coracao, whatsapp,
+                senha_hash, foto_url, nome_time, sigla_time,
+                escudo_cor_primaria, escudo_cor_secundaria, escudo_url,
+                is_admin, primeiro_acesso, criado_em, atualizado_em
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                "stefanobrunofaria",
+                "Stefano Faria",
+                ADMIN_EMAIL,
+                "",
+                "",
+                "",
+                "",
+                None,
+                "Resenha do Stefano",
+                "STF",
+                "#16A34A",
+                "#FACC15",
+                None,
+                True,
+                True,
+                agora_seed,
+                agora_seed,
+            ],
+        )
+    _SCHEMA_INICIALIZADO = True
 
 
 def get_con() -> duckdb.DuckDBPyConnection:
     global _CON
     if _CON is not None:
-        try:
-            _CON.execute("SELECT 1")
-            return _CON
-        except Exception:
-            _CON = None
-    if _CON is None:
-        if not os.environ.get("MOTHERDUCK_TOKEN"):
-            raise RuntimeError("MOTHERDUCK_TOKEN não encontrado nas variáveis de ambiente.")
-        if os.environ.get("VERCEL"):
-            os.environ["HOME"] = "/tmp"
-            ext_dir = Path("/tmp/.duckdb/extensions")
-            ext_dir.mkdir(parents=True, exist_ok=True)
-            con = duckdb.connect(
-                f"md:{DB_NAME}",
-                config={
-                    "home_directory": "/tmp",
-                    "extension_directory": str(ext_dir),
-                },
-            )
-        else:
-            con = duckdb.connect(f"md:{DB_NAME}")
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_jogadores (
-                id_jogador BIGINT PRIMARY KEY,
-                nome_exibicao VARCHAR,
-                posicao_exibicao VARCHAR,
-                atualizado_em TIMESTAMP
-            )
-            """
+        return _CON
+    if not os.environ.get("MOTHERDUCK_TOKEN"):
+        raise RuntimeError("MOTHERDUCK_TOKEN não encontrado nas variáveis de ambiente.")
+    if os.environ.get("VERCEL"):
+        os.environ["HOME"] = "/tmp"
+        ext_dir = Path("/tmp/.duckdb/extensions")
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        con = duckdb.connect(
+            f"md:{DB_NAME}",
+            config={
+                "home_directory": "/tmp",
+                "extension_directory": str(ext_dir),
+            },
         )
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_tecnicos (
-                id_tecnico BIGINT PRIMARY KEY,
-                nome_exibicao VARCHAR,
-                atualizado_em TIMESTAMP
-            )
-            """
-        )
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_pontuacoes_rodada (
-                id_registro VARCHAR PRIMARY KEY,
-                rodada INTEGER,
-                pontos DOUBLE,
-                patrimonio DOUBLE,
-                criado_em TIMESTAMP
-            )
-            """
-        )
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_escalacoes (
-                id_registro VARCHAR PRIMARY KEY,
-                usuario_id VARCHAR,
-                temporada INTEGER,
-                rodada INTEGER,
-                status VARCHAR,
-                formacao VARCHAR,
-                titulares_json VARCHAR,
-                titulares_nomes_json VARCHAR,
-                reservas_json VARCHAR,
-                id_tecnico BIGINT,
-                nome_tecnico VARCHAR,
-                custo_total DOUBLE,
-                caixa DOUBLE,
-                patrimonio DOUBLE,
-                pontos_total DOUBLE,
-                pontos_tecnico DOUBLE,
-                atualizado_em TIMESTAMP
-            )
-            """
-        )
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_progresso (
-                usuario_id VARCHAR PRIMARY KEY,
-                temporada INTEGER,
-                rodada_atual INTEGER,
-                confirmada_rodada_atual BOOLEAN,
-                caixa DOUBLE,
-                patrimonio DOUBLE,
-                pontos_acumulados DOUBLE,
-                estado_json VARCHAR,
-                atualizado_em TIMESTAMP
-            )
-            """
-        )
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_disponibilidade (
-                id_registro VARCHAR PRIMARY KEY,
-                temporada INTEGER,
-                rodada INTEGER,
-                id_jogador BIGINT,
-                status VARCHAR,
-                motivo VARCHAR,
-                atualizado_em TIMESTAMP
-            )
-            """
-        )
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_usuarios (
-                usuario_id VARCHAR PRIMARY KEY,
-                nome VARCHAR NOT NULL,
-                email VARCHAR NOT NULL,
-                data_nascimento VARCHAR,
-                clube_coracao VARCHAR,
-                whatsapp VARCHAR,
-                senha_hash VARCHAR NOT NULL,
-                foto_url VARCHAR,
-                nome_time VARCHAR,
-                sigla_time VARCHAR,
-                escudo_cor_primaria VARCHAR,
-                escudo_cor_secundaria VARCHAR,
-                escudo_url VARCHAR,
-                is_admin BOOLEAN DEFAULT FALSE,
-                primeiro_acesso BOOLEAN DEFAULT FALSE,
-                criado_em TIMESTAMP,
-                atualizado_em TIMESTAMP
-            )
-            """
-        )
-        # Migração idempotente caso a tabela já exista de versões anteriores
-        for col_sql in [
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS foto_url VARCHAR",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS nome_time VARCHAR",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS sigla_time VARCHAR",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_cor_primaria VARCHAR",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_cor_secundaria VARCHAR",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_url VARCHAR",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS primeiro_acesso BOOLEAN DEFAULT FALSE",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS auth_provider VARCHAR DEFAULT 'local'",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS google_sub VARCHAR",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS time_criado BOOLEAN DEFAULT FALSE",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_formato VARCHAR DEFAULT 'listrada_vertical'",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS escudo_modelo INTEGER DEFAULT 1",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_primaria VARCHAR DEFAULT '#16A34A'",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_secundaria VARCHAR DEFAULT '#EAB308'",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_gola VARCHAR DEFAULT '#EAB308'",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS uniforme_cor_calcao VARCHAR DEFAULT '#16A34A'",
-            "ALTER TABLE resenha_fc_usuarios ADD COLUMN IF NOT EXISTS patrocinador_id VARCHAR DEFAULT 'nenhum'",
-        ]:
-            con.execute(col_sql)
-
-        # Garante a conta administradora padrão com definição de senha no primeiro acesso
-        admin_existe = con.execute(
-            "SELECT usuario_id FROM resenha_fc_usuarios WHERE LOWER(email) = ?",
-            [ADMIN_EMAIL],
-        ).fetchone()
-        if not admin_existe:
-            agora_seed = datetime.now(timezone.utc).replace(tzinfo=None)
-            con.execute(
-                """
-                INSERT INTO resenha_fc_usuarios (
-                    usuario_id, nome, email, data_nascimento, clube_coracao, whatsapp,
-                    senha_hash, foto_url, nome_time, sigla_time,
-                    escudo_cor_primaria, escudo_cor_secundaria, escudo_url,
-                    is_admin, primeiro_acesso, criado_em, atualizado_em
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    "stefanobrunofaria",
-                    "Stefano Faria",
-                    ADMIN_EMAIL,
-                    "",
-                    "",
-                    "",
-                    "",
-                    None,
-                    "Resenha do Stefano",
-                    "STF",
-                    "#16A34A",
-                    "#FACC15",
-                    None,
-                    True,
-                    True,
-                    agora_seed,
-                    agora_seed,
-                ],
-            )
-        else:
-            con.execute(
-                "UPDATE resenha_fc_usuarios SET is_admin = TRUE WHERE LOWER(email) = ?",
-                [ADMIN_EMAIL],
-            )
-
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_ligas (
-                liga_id VARCHAR PRIMARY KEY,
-                nome VARCHAR NOT NULL,
-                tipo VARCHAR NOT NULL,
-                codigo_convite VARCHAR NOT NULL,
-                criador_usuario_id VARCHAR NOT NULL,
-                rodada_inicio INTEGER NOT NULL,
-                duracao_rodadas INTEGER NOT NULL,
-                rodada_fim INTEGER NOT NULL,
-                max_participantes INTEGER,
-                criado_em TIMESTAMP
-            )
-            """
-        )
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS resenha_fc_liga_membros (
-                liga_id VARCHAR NOT NULL,
-                usuario_id VARCHAR NOT NULL,
-                entrou_em TIMESTAMP,
-                PRIMARY KEY (liga_id, usuario_id)
-            )
-            """
-        )
-        _CON = con
+        # Em produção na Vercel, as tabelas já estão provisionadas — evita ~25 round-trips de DDL no cold start
+    else:
+        con = duckdb.connect(f"md:{DB_NAME}")
+        _garantir_schema(con)
+    _CON = con
     return _CON
 
 
