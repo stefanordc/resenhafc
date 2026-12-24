@@ -1692,23 +1692,21 @@ export function App() {
         }
         if (rodada === rodadaAtualAtiva) {
           setIndisponiveisRodadaAtual(mapa);
+        } else {
+          // Lesão (ou liberação de lesão) vale para todas as rodadas, então recarrega a rodada atual também
+          const mapaAtual = await carregarDisponibilidadeRodada(rodadaAtualAtiva);
+          if (mapaAtual) {
+            setIndisponiveisRodadaAtual(mapaAtual);
+          }
         }
         const qtd = data.atualizados ?? idsJogadores.length;
-        const rotulo =
+        const msg =
           status === 'suspenso'
-            ? qtd === 1
-              ? 'marcado como suspenso'
-              : 'marcados como suspensos'
+            ? `${qtd} ${qtd === 1 ? 'jogador marcado como suspenso' : 'jogadores marcados como suspensos'} apenas para a Rodada ${rodada}!`
             : status === 'lesionado'
-              ? qtd === 1
-                ? 'marcado como lesionado'
-                : 'marcados como lesionados'
-              : qtd === 1
-                ? 'liberado como disponível'
-                : 'liberados como disponíveis';
-        mostrarToast(
-          `${qtd} ${qtd === 1 ? 'jogador' : 'jogadores'} ${rotulo} para a Rodada ${rodada}!`
-        );
+              ? `${qtd} ${qtd === 1 ? 'jogador marcado como lesionado' : 'jogadores marcados como lesionados'} (permanece até ser liberado)!`
+              : `${qtd} ${qtd === 1 ? 'jogador liberado' : 'jogadores liberados'} como disponível!`;
+        mostrarToast(msg);
         return { ok: true };
       } catch {
         mostrarToast('Não foi possível salvar a disponibilidade no momento.', 'erro');
@@ -1716,7 +1714,14 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [ehAdmin, usuarioLogado?.email, rodadaDisponibilidadeEditor, rodadaAtualAtiva, mostrarToast]
+    [
+      ehAdmin,
+      usuarioLogado?.email,
+      rodadaDisponibilidadeEditor,
+      rodadaAtualAtiva,
+      carregarDisponibilidadeRodada,
+      mostrarToast,
+    ]
   );
 
   const handleSalvarEdicaoTecnico = useCallback(

@@ -674,9 +674,9 @@ export function EditorJogadoresTab({
                 Disponibilidade dos Jogadores
               </h2>
               <p className="mt-0.5 text-xs sm:text-sm text-slate-300">
-                Marque jogadores <strong>suspensos</strong> ou <strong>lesionados</strong> para a
-                próxima rodada. Jogadores marcados ficam indisponíveis para escalação na rodada
-                selecionada.
+                Jogadores marcados como <strong>lesionados</strong> ficam indisponíveis em todas as
+                rodadas até você liberá-los. Jogadores marcados como <strong>suspensos</strong>{' '}
+                ficam fora apenas da rodada selecionada.
               </p>
             </div>
 

@@ -865,27 +865,42 @@ def get_edicoes() -> dict[str, Any]:
 
 
 def listar_disponibilidade_db(rodada: int, temporada: int = 2026) -> list[dict[str, Any]]:
+    """
+    Regras de disponibilidade:
+    - 'lesionado': permanece ativo em todas as rodadas da temporada até ser removido pelo admin.
+    - 'suspenso': vale exclusivamente para a rodada em que o jogador foi marcado.
+    """
     con = get_con()
     rows = con.execute(
         """
         SELECT id_jogador, rodada, status, motivo, CAST(atualizado_em AS VARCHAR)
         FROM resenha_fc_disponibilidade
-        WHERE temporada = ? AND rodada = ?
-        ORDER BY id_jogador
+        WHERE temporada = ?
+          AND (
+            status = 'lesionado'
+            OR (status = 'suspenso' AND rodada = ?)
+          )
+        ORDER BY CASE WHEN status = 'lesionado' THEN 0 ELSE 1 END, id_jogador
         """,
         [temporada, rodada],
     ).fetchall()
-    return [
-        {
-            "idJogador": int(r[0]),
+
+    por_jogador: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        jid = int(r[0])
+        st = str(r[2])
+        if st not in ("suspenso", "lesionado"):
+            continue
+        if jid in por_jogador:
+            continue
+        por_jogador[jid] = {
+            "idJogador": jid,
             "rodada": int(r[1]),
-            "status": str(r[2]),
+            "status": st,
             "motivo": str(r[3]) if r[3] else None,
             "atualizadoEm": str(r[4]) if r[4] else None,
         }
-        for r in rows
-        if str(r[2]) in ("suspenso", "lesionado")
-    ]
+    return [por_jogador[k] for k in sorted(por_jogador.keys())]
 
 
 @app.get("/api/jogadores/disponibilidade")
@@ -937,16 +952,42 @@ def atualizar_disponibilidade(
 
     with _LOCK:
         con = get_con()
-        ids_reg = [
-            f"{body.temporada}_r{body.rodada:02d}_j{jid}"
-            for jid in ids_unicos
-        ]
-        placeholders = ", ".join(["?"] * len(ids_reg))
+        placeholders_jids = ", ".join(["?"] * len(ids_unicos))
+        # Remove qualquer lesão permanente anterior desses jogadores e qualquer suspensão nesta rodada
         con.execute(
-            f"DELETE FROM resenha_fc_disponibilidade WHERE id_registro IN ({placeholders})",
-            ids_reg,
+            f"""
+            DELETE FROM resenha_fc_disponibilidade
+            WHERE temporada = ?
+              AND id_jogador IN ({placeholders_jids})
+              AND (status = 'lesionado' OR rodada = ?)
+            """,
+            [int(body.temporada), *ids_unicos, int(body.rodada)],
         )
-        if status in ("suspenso", "lesionado"):
+
+        if status == "lesionado":
+            # Lesionado fica ativo em todas as rodadas (rodada = 0) até ser retirado pelo admin
+            con.executemany(
+                """
+                INSERT INTO resenha_fc_disponibilidade (
+                    id_registro, temporada, rodada, id_jogador, status, motivo, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        f"{body.temporada}_lesionado_j{jid}",
+                        int(body.temporada),
+                        0,
+                        jid,
+                        "lesionado",
+                        motivo,
+                        agora,
+                    )
+                    for jid in ids_unicos
+                ],
+            )
+        elif status == "suspenso":
+            # Suspenso vale somente para a rodada selecionada
             con.executemany(
                 """
                 INSERT INTO resenha_fc_disponibilidade (
@@ -960,13 +1001,14 @@ def atualizar_disponibilidade(
                         int(body.temporada),
                         int(body.rodada),
                         jid,
-                        status,
+                        "suspenso",
                         motivo,
                         agora,
                     )
                     for jid in ids_unicos
                 ],
             )
+
         itens = listar_disponibilidade_db(body.rodada, body.temporada)
 
     return {
