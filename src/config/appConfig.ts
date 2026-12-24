@@ -4,7 +4,7 @@
  */
 export const APP_CONFIG = {
   name: 'Resenha FC',
-  tagline: 'Fantasy do Brasileirão 2026 com alma de várzea',
+  tagline: 'Fantasy do Brasileirão',
   currency: {
     singular: 'Conto',
     plural: 'Contos',
