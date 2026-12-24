@@ -2371,6 +2371,12 @@ export function App() {
               rodadaAtual={estado.rodadaAtual}
               patrimonioAtual={patrimonio}
               historico={estado.historicoRodadas}
+              rodadasReveladas={estado.rodadasReveladas}
+              clubesPorId={clubesPorId}
+              jogadoresPorId={jogadoresPorId}
+              tecnicosPorId={tecnicosPorId}
+              onAbrirFichaJogador={setFichaJogadorId}
+              onAbrirFichaTecnico={setFichaTecnicoId}
               onNotificar={mostrarToast}
             />
           </div>

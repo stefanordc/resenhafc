@@ -53,10 +53,13 @@ import {
   contarLigasPorModalidade,
   encontrarCraqueDaRodada,
   encontrarMaiorPontuadorTime,
+  filtrarLigasPublicasVisiveis,
+  filtrarRodadasVisiveisAdversario,
   gerarAnalisePosRodada,
   gerarChaveMataMata,
   listarJogadoresEmCampoNaRodada,
   mapearProximosConfrontos,
+  mercadoEstaFechadoParaRodada,
   obterMetadeClubesParaRodada,
   ordenarRankingJogadores,
   podeParticiparDeLiga,
@@ -1627,5 +1630,77 @@ describe('Sincronização obrigatória de rodada com a conta principal', () => {
     expect(sincronizou).toBe(true);
     expect(proximoEstado.rodadaAtual).toBe(2);
     expect(proximoEstado.historicoRodadas[0]?.pontosTotal).toBe(jogComPonto![1].total);
+  });
+});
+
+describe('Privacidade de escalação adversária e ligas públicas vs. privadas', () => {
+  it('nunca exibe escalação de rodada ainda não fechada e libera após fechamento (1h antes do 1º jogo)', () => {
+    const rodadas = [
+      { rodada: 1, status: 'concluida' as const },
+      { rodada: 2, status: 'concluida' as const },
+      { rodada: 3, status: 'confirmada' as const }, // rodada atual ainda aberta!
+      { rodada: 4, status: 'rascunho' as const },
+    ];
+
+    // Mercado da Rodada 3 ABERTO -> só rodadas 1 e 2 podem aparecer
+    const visiveisAberto = filtrarRodadasVisiveisAdversario(rodadas, 3, false);
+    expect(visiveisAberto.map((r) => r.rodada)).toEqual([1, 2]);
+
+    // Mercado da Rodada 3 FECHADO -> libera Rodada 3 (escalação + parcial), mas nunca R4 rascunho
+    const visiveisFechado = filtrarRodadasVisiveisAdversario(rodadas, 3, true);
+    expect(visiveisFechado.map((r) => r.rodada)).toEqual([1, 2, 3]);
+
+    // Regra de 1h antes do primeiro jogo
+    const primeiroJogo = Date.UTC(2026, 4, 10, 19, 0, 0);
+    expect(mercadoEstaFechadoParaRodada(primeiroJogo, Date.UTC(2026, 4, 10, 17, 59, 0))).toBe(false);
+    expect(mercadoEstaFechadoParaRodada(primeiroJogo, Date.UTC(2026, 4, 10, 18, 0, 0))).toBe(true);
+    expect(mercadoEstaFechadoParaRodada(primeiroJogo, Date.UTC(2026, 4, 10, 18, 30, 0))).toBe(true);
+  });
+
+  it('oculta ligas privadas da vitrine pública para os demais usuários', () => {
+    const ligas: LigaItem[] = [
+      {
+        ligaId: 'nac',
+        nome: 'Liga Nacional',
+        tipo: 'nacional',
+        visibilidade: 'publica',
+        codigoConvite: 'NACIONAL',
+        criadorUsuarioId: 'sistema',
+        rodadaInicio: 1,
+        duracaoRodadas: 38,
+        rodadaFim: 38,
+        maxParticipantes: null,
+        membros: [],
+      },
+      {
+        ligaId: 'pub1',
+        nome: 'Liga Aberta da Galera',
+        tipo: 'pontos_corridos',
+        visibilidade: 'publica',
+        codigoConvite: 'PUB123',
+        criadorUsuarioId: 'outro',
+        rodadaInicio: 1,
+        duracaoRodadas: 38,
+        rodadaFim: 38,
+        maxParticipantes: null,
+        membros: [],
+      },
+      {
+        ligaId: 'priv1',
+        nome: 'Liga Secreta da Firma',
+        tipo: 'pontos_corridos',
+        visibilidade: 'privada',
+        codigoConvite: 'SEC999',
+        criadorUsuarioId: 'outro',
+        rodadaInicio: 1,
+        duracaoRodadas: 38,
+        rodadaFim: 38,
+        maxParticipantes: null,
+        membros: [],
+      },
+    ];
+
+    const visiveis = filtrarLigasPublicasVisiveis(ligas, 'visitante');
+    expect(visiveis.map((l) => l.ligaId)).toEqual(['pub1']);
   });
 });

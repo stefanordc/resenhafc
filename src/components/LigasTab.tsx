@@ -3,15 +3,21 @@ import {
   Award,
   CalendarRange,
   Check,
+  Clock,
   Copy,
   Crown,
+  Eye,
   Globe,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   Plus,
+  Search,
   Swords,
   Trophy,
+  UserCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -23,13 +29,20 @@ import {
   ROTULO_TIPO_LIGA,
   calcularClassificacaoLiga,
   contarLigasPorModalidade,
+  filtrarLigasPublicasVisiveis,
   gerarChaveMataMata,
   podeParticiparDeLiga,
+  type Clube,
+  type DadosRodadaRevelada,
+  type JogadorCatalogo,
   type LigaItem,
   type MembroLiga,
+  type TecnicoCatalogo,
   type TipoLiga,
   type TipoLigaCriavel,
+  type VisibilidadeLiga,
 } from '../engine';
+import { normalizarTextoBusca } from '../engine/editorHelpers';
 import type { UsuarioAutenticado } from '../state/authStore';
 import type { HistoricoRodadaSalvo } from '../state/gameStore';
 import {
@@ -38,6 +51,7 @@ import {
   obterPathnameAtual,
   parsearRota,
 } from '../state/router';
+import { OpponentTeamModal } from './OpponentTeamModal';
 import { TeamCrestSvg } from './TeamKitAssets';
 
 interface LigasTabProps {
@@ -45,6 +59,12 @@ interface LigasTabProps {
   rodadaAtual: number;
   patrimonioAtual: number;
   historico: HistoricoRodadaSalvo[];
+  rodadasReveladas: Record<number, DadosRodadaRevelada>;
+  clubesPorId: Map<number, Clube>;
+  jogadoresPorId: Map<number, JogadorCatalogo>;
+  tecnicosPorId: Map<number, TecnicoCatalogo>;
+  onAbrirFichaJogador: (idJogador: number) => void;
+  onAbrirFichaTecnico: (idTecnico: number) => void;
   onNotificar: (texto: string, tipo?: 'ok' | 'erro') => void;
 }
 
@@ -152,6 +172,12 @@ export function LigasTab({
   rodadaAtual,
   patrimonioAtual,
   historico,
+  rodadasReveladas,
+  clubesPorId,
+  jogadoresPorId,
+  tecnicosPorId,
+  onAbrirFichaJogador,
+  onAbrirFichaTecnico,
   onNotificar,
 }: LigasTabProps) {
   const rodadaAtiva = Math.min(Math.max(1, rodadaAtual), APP_CONFIG.season.totalRounds);
@@ -163,10 +189,17 @@ export function LigasTab({
 
   const [ligas, setLigas] = useState<LigaItem[]>(() => [criarLigaNacionalFallback(membroAtual)]);
   const [ligasDisponiveis, setLigasDisponiveis] = useState<LigaItem[]>([]);
+  const [minhasSolicitacoesPendentes, setMinhasSolicitacoesPendentes] = useState<string[]>([]);
+  const [buscaPublicas, setBuscaPublicas] = useState('');
   const [carregando, setCarregando] = useState(true);
   const [filtroTipo, setFiltroTipo] = useState<FiltroTipoLiga>(
     () => parsearRota(obterPathnameAtual()).filtroLigas ?? 'TODAS'
   );
+
+  // Modal de histórico de outro time ao clicar no time
+  const [membroInspecionado, setMembroInspecionado] = useState<MembroLiga | null>(null);
+  const [respondendoSolKey, setRespondendoSolKey] = useState<string | null>(null);
+  const [solicitandoLigaId, setSolicitandoLigaId] = useState<string | null>(null);
 
   useEffect(() => {
     const caminho = construirCaminhoAba('ligas', { filtroLigas: filtroTipo });
@@ -189,6 +222,7 @@ export function LigasTab({
   // Modal Criar Liga
   const [modalCriarAberto, setModalCriarAberto] = useState(false);
   const [novoTipo, setNovoTipo] = useState<TipoLigaCriavel>('pontos_corridos');
+  const [novaVisibilidade, setNovaVisibilidade] = useState<VisibilidadeLiga>('publica');
   const [novoNome, setNovoNome] = useState('');
   const [novaRodadaInicio, setNovaRodadaInicio] = useState<number>(rodadaAtiva);
   const [novaDuracao, setNovaDuracao] = useState<number>(Math.min(5, 38 - rodadaAtiva + 1));
@@ -244,6 +278,7 @@ export function LigasTab({
       const data = (await resp.json()) as {
         ligas?: LigaItem[];
         ligasDisponiveis?: LigaItem[];
+        minhasSolicitacoesPendentes?: string[];
       };
       const minhas = mesclarMembroLocal(
         data.ligas && data.ligas.length > 0
@@ -251,12 +286,16 @@ export function LigasTab({
           : [criarLigaNacionalFallback(membroAtual)]
       );
       setLigas(minhas);
-      setLigasDisponiveis(data.ligasDisponiveis ?? []);
+      setLigasDisponiveis(
+        filtrarLigasPublicasVisiveis(data.ligasDisponiveis ?? [], usuario.usuarioId)
+      );
+      setMinhasSolicitacoesPendentes(data.minhasSolicitacoesPendentes ?? []);
       salvarLigasLocal(usuario.usuarioId, minhas);
     } catch {
       const locais = mesclarMembroLocal(lerLigasLocal(usuario.usuarioId, membroAtual));
       setLigas(locais);
       setLigasDisponiveis([]);
+      setMinhasSolicitacoesPendentes([]);
     } finally {
       setCarregando(false);
     }
@@ -301,6 +340,7 @@ export function LigasTab({
       candidatos.find((t) => podeParticiparDeLiga(ligasAtualizadas, t).permitido) ??
       'pontos_corridos';
     setNovoTipo(primeiroLivre);
+    setNovaVisibilidade('publica');
     setNovoNome('');
     setNovaRodadaInicio(rodadaAtiva);
     setNovaDuracao(Math.min(5, Math.max(1, APP_CONFIG.season.totalRounds - rodadaAtiva + 1)));
@@ -354,6 +394,7 @@ export function LigasTab({
           usuarioId: usuario.usuarioId,
           nome: nomeLimpo,
           tipo: novoTipo,
+          visibilidade: novaVisibilidade,
           rodadaInicio: novoTipo === 'pontos_corridos' ? 1 : novaRodadaInicio,
           duracaoRodadas: duracaoEfetiva,
           maxParticipantes: novoTipo === 'mata_mata' ? novoMaxMataMata : null,
@@ -384,6 +425,7 @@ export function LigasTab({
         ligaId: `liga_local_${Date.now()}`,
         nome: nomeLimpo,
         tipo: novoTipo,
+        visibilidade: novaVisibilidade,
         codigoConvite: codigo,
         criadorUsuarioId: usuario.usuarioId,
         rodadaInicio: rodadaIni,
@@ -392,6 +434,7 @@ export function LigasTab({
         maxParticipantes: novoTipo === 'mata_mata' ? novoMaxMataMata : null,
         criadoEm: new Date().toISOString(),
         membros: [membroAtual],
+        solicitacoesPendentes: [],
       };
       const novaLista = [...ligasAtualizadas, novaLigaLocal];
       setLigas(novaLista);
@@ -427,13 +470,38 @@ export function LigasTab({
       });
       const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
+        pendenteAprovacao?: boolean;
+        ligaId?: string;
+        nomeLiga?: string;
+        mensagem?: string;
         liga?: LigaItem;
         detail?: string;
       };
-      if (!resp.ok || !data.liga) {
+      if (!resp.ok) {
         const msg = data.detail ?? 'Não foi possível entrar na liga.';
         setErroModalEntrar(msg);
         if (lid) onNotificar(msg, 'erro');
+        return;
+      }
+
+      if (data.pendenteAprovacao) {
+        if (data.ligaId) {
+          setMinhasSolicitacoesPendentes((prev) =>
+            prev.includes(data.ligaId!) ? prev : [...prev, data.ligaId!]
+          );
+        }
+        setModalEntrarAberto(false);
+        setCodigoEntrada('');
+        onNotificar(
+          data.mensagem ??
+            'Solicitação enviada! Aguarde o criador da liga aprovar sua entrada.'
+        );
+        return;
+      }
+
+      if (!data.liga) {
+        const msg = data.detail ?? 'Não foi possível entrar na liga.';
+        setErroModalEntrar(msg);
         return;
       }
 
@@ -451,6 +519,101 @@ export function LigasTab({
       if (lid) onNotificar(msg, 'erro');
     } finally {
       setEntrando(false);
+    }
+  };
+
+  const handleSolicitarEntradaPublica = async (liga: LigaItem) => {
+    setSolicitandoLigaId(liga.ligaId);
+    try {
+      const resp = await fetch(
+        `/api/ligas/${encodeURIComponent(liga.ligaId)}/solicitar?usuarioId=${encodeURIComponent(usuario.usuarioId)}`,
+        { method: 'POST' }
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        mensagem?: string;
+        detail?: string;
+      };
+      if (!resp.ok) {
+        onNotificar(data.detail ?? 'Não foi possível enviar a solicitação.', 'erro');
+        return;
+      }
+      setMinhasSolicitacoesPendentes((prev) =>
+        prev.includes(liga.ligaId) ? prev : [...prev, liga.ligaId]
+      );
+      onNotificar(
+        data.mensagem ??
+          `Solicitação enviada para "${liga.nome}"! Aguarde o criador aceitar.`
+      );
+    } catch {
+      onNotificar('Não foi possível enviar a solicitação no momento.', 'erro');
+    } finally {
+      setSolicitandoLigaId(null);
+    }
+  };
+
+  const handleCancelarSolicitacao = async (liga: LigaItem) => {
+    setSolicitandoLigaId(liga.ligaId);
+    try {
+      const resp = await fetch(
+        `/api/ligas/${encodeURIComponent(liga.ligaId)}/solicitar?usuarioId=${encodeURIComponent(usuario.usuarioId)}`,
+        { method: 'DELETE' }
+      );
+      if (!resp.ok) {
+        onNotificar('Não foi possível cancelar a solicitação.', 'erro');
+        return;
+      }
+      setMinhasSolicitacoesPendentes((prev) => prev.filter((id) => id !== liga.ligaId));
+      onNotificar(`Solicitação para "${liga.nome}" cancelada.`);
+    } catch {
+      onNotificar('Não foi possível cancelar a solicitação no momento.', 'erro');
+    } finally {
+      setSolicitandoLigaId(null);
+    }
+  };
+
+  const handleResponderSolicitacao = async (
+    liga: LigaItem,
+    solicitante: MembroLiga,
+    acao: 'aceitar' | 'recusar'
+  ) => {
+    const chave = `${liga.ligaId}:${solicitante.usuarioId}`;
+    setRespondendoSolKey(chave);
+    try {
+      const resp = await fetch(
+        `/api/ligas/${encodeURIComponent(liga.ligaId)}/solicitacoes/${encodeURIComponent(solicitante.usuarioId)}/responder`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            criadorUsuarioId: usuario.usuarioId,
+            acao,
+          }),
+        }
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        liga?: LigaItem;
+        detail?: string;
+      };
+      if (!resp.ok || !data.liga) {
+        onNotificar(data.detail ?? 'Não foi possível responder à solicitação.', 'erro');
+        return;
+      }
+      const atualizadas = mesclarMembroLocal(
+        ligasAtualizadas.map((l) => (l.ligaId === data.liga!.ligaId ? data.liga! : l))
+      );
+      setLigas(atualizadas);
+      salvarLigasLocal(usuario.usuarioId, atualizadas);
+      onNotificar(
+        acao === 'aceitar'
+          ? `${solicitante.nomeTime} foi aceito na liga "${liga.nome}"!`
+          : `Solicitação de ${solicitante.nomeTime} recusada.`
+      );
+    } catch {
+      onNotificar('Não foi possível processar a resposta no momento.', 'erro');
+    } finally {
+      setRespondendoSolKey(null);
     }
   };
 
@@ -700,7 +863,7 @@ export function LigasTab({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span
                               className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-black ${estiloBadgeTipo(
                                 liga.tipo
@@ -709,6 +872,33 @@ export function LigasTab({
                               <Icone className="h-3 w-3" />
                               {ROTULO_TIPO_LIGA[liga.tipo]}
                             </span>
+                            {liga.tipo !== 'nacional' && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[9px] font-black ${
+                                  (liga.visibilidade ?? 'publica') === 'privada'
+                                    ? 'bg-slate-700/80 text-slate-200'
+                                    : 'bg-teal-500/20 text-teal-200'
+                                }`}
+                              >
+                                {(liga.visibilidade ?? 'publica') === 'privada' ? (
+                                  <>
+                                    <Lock className="h-2.5 w-2.5" />
+                                    Privada
+                                  </>
+                                ) : (
+                                  <>
+                                    <Globe className="h-2.5 w-2.5" />
+                                    Pública
+                                  </>
+                                )}
+                              </span>
+                            )}
+                            {(liga.solicitacoesPendentes?.length ?? 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-slate-950">
+                                {liga.solicitacoesPendentes!.length}{' '}
+                                {liga.solicitacoesPendentes!.length === 1 ? 'pedido' : 'pedidos'}
+                              </span>
+                            )}
                           </div>
                           <div className="mt-1.5 truncate text-sm font-black text-white">
                             {liga.nome}
@@ -762,57 +952,116 @@ export function LigasTab({
             )}
           </div>
 
-          {/* Ligas abertas criadas por outros técnicos */}
+          {/* Ligas públicas disponíveis para solicitar entrada (ligas privadas nunca aparecem aqui) */}
           {ligasDisponiveis.length > 0 && (
             <div className="rounded-2xl border border-white/10 bg-slate-900/85 p-3.5 space-y-2.5">
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-300">
-                Ligas abertas para participar
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <Globe className="h-3.5 w-3.5 text-teal-300" />
+                  Ligas públicas
+                </h3>
+                <span className="text-[10px] text-slate-400">Requer aprovação</span>
+              </div>
+
+              {ligasDisponiveis.length > 4 && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={buscaPublicas}
+                    onChange={(e) => setBuscaPublicas(e.target.value)}
+                    placeholder="Buscar liga pública..."
+                    className="w-full rounded-xl border border-white/10 bg-black/40 py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                  />
+                </div>
+              )}
+
               <div className="space-y-2">
-                {ligasDisponiveis.slice(0, 6).map((liga) => {
-                  const tipoC = liga.tipo as TipoLigaCriavel;
-                  const perm = podeParticiparDeLiga(ligasAtualizadas, tipoC);
-                  const lotada =
-                    liga.maxParticipantes !== null &&
-                    liga.membros.length >= liga.maxParticipantes;
+                {ligasDisponiveis
+                  .filter((l) =>
+                    buscaPublicas.trim()
+                      ? normalizarTextoBusca(l.nome).includes(normalizarTextoBusca(buscaPublicas))
+                      : true
+                  )
+                  .slice(0, 8)
+                  .map((liga) => {
+                    const tipoC = liga.tipo as TipoLigaCriavel;
+                    const perm = podeParticiparDeLiga(ligasAtualizadas, tipoC);
+                    const lotada =
+                      liga.maxParticipantes !== null &&
+                      liga.membros.length >= liga.maxParticipantes;
+                    const jaSolicitou = minhasSolicitacoesPendentes.includes(liga.ligaId);
+                    const ocupada = solicitandoLigaId === liga.ligaId;
 
-                  return (
-                    <div
-                      key={`disp-${liga.ligaId}`}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-black/30 p-2.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[9px] font-black ${estiloBadgeTipo(
-                              liga.tipo
-                            )}`}
-                          >
-                            {ROTULO_TIPO_LIGA[liga.tipo]}
-                          </span>
-                        </div>
-                        <div className="mt-1 truncate text-xs font-extrabold text-white">
-                          {liga.nome}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          {liga.membros.length}
-                          {liga.maxParticipantes ? `/${liga.maxParticipantes}` : ''} times • R
-                          {liga.rodadaInicio}–R{liga.rodadaFim}
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={entrando || !perm.permitido || lotada}
-                        onClick={() => void handleEntrarLiga({ ligaId: liga.ligaId })}
-                        title={!perm.permitido ? perm.motivo : lotada ? 'Liga lotada' : undefined}
-                        className="shrink-0 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-40 px-3 py-1.5 text-[11px] font-black text-emerald-200 ring-1 ring-emerald-400/35"
+                    return (
+                      <div
+                        key={`disp-${liga.ligaId}`}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-black/30 p-2.5"
                       >
-                        {lotada ? 'Lotada' : 'Entrar'}
-                      </button>
-                    </div>
-                  );
-                })}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-black ${estiloBadgeTipo(
+                                liga.tipo
+                              )}`}
+                            >
+                              {ROTULO_TIPO_LIGA[liga.tipo]}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 rounded bg-teal-500/15 px-1.5 py-0.5 text-[9px] font-bold text-teal-200">
+                              <Globe className="h-2.5 w-2.5" />
+                              Pública
+                            </span>
+                          </div>
+                          <div className="mt-1 truncate text-xs font-extrabold text-white">
+                            {liga.nome}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {liga.membros.length}
+                            {liga.maxParticipantes ? `/${liga.maxParticipantes}` : ''} times • R
+                            {liga.rodadaInicio}–R{liga.rodadaFim}
+                          </div>
+                        </div>
+
+                        {jaSolicitou ? (
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-amber-400/15 px-2 py-1 text-[10px] font-black text-amber-200 ring-1 ring-amber-400/35">
+                              <Clock className="h-3 w-3" />
+                              Aguardando
+                            </span>
+                            <button
+                              type="button"
+                              disabled={ocupada}
+                              onClick={() => void handleCancelarSolicitacao(liga)}
+                              className="text-[10px] font-bold text-slate-400 hover:text-rose-300"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={ocupada || !perm.permitido || lotada}
+                            onClick={() => void handleSolicitarEntradaPublica(liga)}
+                            title={
+                              !perm.permitido
+                                ? perm.motivo
+                                : lotada
+                                  ? 'Liga lotada'
+                                  : 'Enviar solicitação para aprovação do criador'
+                            }
+                            className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-40 px-2.5 py-1.5 text-[11px] font-black text-emerald-200 ring-1 ring-emerald-400/35"
+                          >
+                            {ocupada ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <UserPlus className="h-3 w-3" />
+                            )}
+                            {lotada ? 'Lotada' : 'Solicitar'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             </div>
           )}
@@ -832,9 +1081,29 @@ export function LigasTab({
                   >
                     {ROTULO_TIPO_LIGA[ligaSelecionada.tipo]}
                   </span>
-                  {ligaSelecionada.tipo === 'nacional' && (
+                  {ligaSelecionada.tipo === 'nacional' ? (
                     <span className="rounded-lg bg-white/10 px-2 py-0.5 text-[11px] font-bold text-slate-200">
                       Participação automática
+                    </span>
+                  ) : (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-black ${
+                        (ligaSelecionada.visibilidade ?? 'publica') === 'privada'
+                          ? 'bg-slate-700/80 text-slate-200 ring-1 ring-white/15'
+                          : 'bg-teal-500/20 text-teal-200 ring-1 ring-teal-400/35'
+                      }`}
+                    >
+                      {(ligaSelecionada.visibilidade ?? 'publica') === 'privada' ? (
+                        <>
+                          <Lock className="h-3 w-3" />
+                          Liga Privada (somente com código)
+                        </>
+                      ) : (
+                        <>
+                          <Globe className="h-3 w-3" />
+                          Liga Pública (aprovação do criador)
+                        </>
+                      )}
                     </span>
                   )}
                 </div>
@@ -913,6 +1182,87 @@ export function LigasTab({
             </div>
           </div>
 
+          {/* PAINEL DE SOLICITAÇÕES PENDENTES (VISÍVEL SOMENTE PARA O CRIADOR DA LIGA) */}
+          {ligaSelecionada.criadorUsuarioId === usuario.usuarioId &&
+            (ligaSelecionada.solicitacoesPendentes?.length ?? 0) > 0 && (
+              <div className="rounded-2xl border border-amber-400/40 bg-gradient-to-br from-amber-950/40 to-slate-900/95 p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm sm:text-base font-black text-amber-200 flex items-center gap-2">
+                    <UserCheck className="h-4 w-4 text-amber-300" />
+                    Solicitações pendentes ({ligaSelecionada.solicitacoesPendentes!.length})
+                  </h3>
+                  <span className="text-[11px] text-amber-100/80">
+                    Somente você (criador) pode aceitar ou recusar novos membros
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {ligaSelecionada.solicitacoesPendentes!.map((sol) => {
+                    const keyBusy = `${ligaSelecionada.ligaId}:${sol.usuarioId}`;
+                    const ocupada = respondendoSolKey === keyBusy;
+                    return (
+                      <div
+                        key={sol.usuarioId}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/35 p-3"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setMembroInspecionado(sol)}
+                          className="flex items-center gap-2.5 min-w-0 text-left group"
+                        >
+                          <TeamCrestSvg
+                            modelo={sol.escudoModelo}
+                            sigla={sol.siglaTime}
+                            corPrimaria={sol.uniformeCorPrimaria}
+                            corSecundaria={sol.uniformeCorSecundaria}
+                            className="h-9 w-9 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-extrabold text-white group-hover:text-emerald-300">
+                              {sol.nomeTime}
+                            </div>
+                            <div className="truncate text-[11px] text-slate-400">
+                              {sol.nome} • {formatarPts(sol.pontosTotaisTemporada)} pts •{' '}
+                              {formatCurrency(sol.patrimonioAtual, true)}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={ocupada}
+                            onClick={() =>
+                              void handleResponderSolicitacao(ligaSelecionada, sol, 'aceitar')
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl bg-[#16E57D] hover:bg-[#2AF58F] disabled:opacity-50 px-3 py-1.5 text-xs font-black text-slate-950"
+                          >
+                            {ocupada ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Check className="h-3.5 w-3.5" />
+                            )}
+                            Aceitar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={ocupada}
+                            onClick={() =>
+                              void handleResponderSolicitacao(ligaSelecionada, sol, 'recusar')
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 disabled:opacity-50 px-3 py-1.5 text-xs font-black text-rose-200 ring-1 ring-rose-400/35"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Recusar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
           {/* CHAVEAMENTO DO MATA-MATA */}
           {ligaSelecionada.tipo === 'mata_mata' && chaveMataMata && (
             <div className="rounded-2xl border border-rose-500/25 bg-slate-900/90 p-4 sm:p-5 space-y-4">
@@ -981,7 +1331,11 @@ export function LigasTab({
                             >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 {c.participanteA ? (
-                                  <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setMembroInspecionado(c.participanteA!)}
+                                    className="flex items-center gap-1.5 min-w-0 text-left hover:text-emerald-300 transition-colors"
+                                  >
                                     <TeamCrestSvg
                                       modelo={c.participanteA.escudoModelo}
                                       sigla={c.participanteA.siglaTime}
@@ -992,7 +1346,7 @@ export function LigasTab({
                                     <span className="truncate font-bold">
                                       {c.participanteA.nomeTime}
                                     </span>
-                                  </>
+                                  </button>
                                 ) : (
                                   <span className="text-[11px] italic text-slate-500">
                                     Aguardando vaga
@@ -1012,7 +1366,11 @@ export function LigasTab({
                             >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 {c.participanteB ? (
-                                  <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setMembroInspecionado(c.participanteB!)}
+                                    className="flex items-center gap-1.5 min-w-0 text-left hover:text-emerald-300 transition-colors"
+                                  >
                                     <TeamCrestSvg
                                       modelo={c.participanteB.escudoModelo}
                                       sigla={c.participanteB.siglaTime}
@@ -1023,7 +1381,7 @@ export function LigasTab({
                                     <span className="truncate font-bold">
                                       {c.participanteB.nomeTime}
                                     </span>
-                                  </>
+                                  </button>
                                 ) : (
                                   <span className="text-[11px] italic text-slate-500">
                                     Aguardando vaga
@@ -1079,7 +1437,12 @@ export function LigasTab({
                     return (
                       <tr
                         key={linha.membro.usuarioId}
-                        className={ehVoce ? 'bg-emerald-500/12' : 'hover:bg-white/[0.03]'}
+                        onClick={() => setMembroInspecionado(linha.membro)}
+                        className={`cursor-pointer transition-colors ${
+                          ehVoce
+                            ? 'bg-emerald-500/12 hover:bg-emerald-500/20'
+                            : 'hover:bg-white/[0.06]'
+                        }`}
                       >
                         <td className="px-3 py-2.5 text-center font-black">
                           <span
@@ -1097,7 +1460,7 @@ export function LigasTab({
                           </span>
                         </td>
                         <td className="px-3 py-2.5">
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex items-center gap-2.5 min-w-0 group">
                             <TeamCrestSvg
                               modelo={linha.membro.escudoModelo}
                               sigla={linha.membro.siglaTime}
@@ -1107,7 +1470,7 @@ export function LigasTab({
                             />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <span className="truncate font-extrabold text-white">
+                                <span className="truncate font-extrabold text-white group-hover:text-emerald-300 transition-colors">
                                   {linha.membro.nomeTime}
                                 </span>
                                 {ehVoce && (
@@ -1115,6 +1478,7 @@ export function LigasTab({
                                     Você
                                   </span>
                                 )}
+                                <Eye className="h-3.5 w-3.5 text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                               </div>
                               <div className="truncate text-[11px] text-slate-400">
                                 {linha.membro.nome}
@@ -1220,6 +1584,52 @@ export function LigasTab({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Visibilidade: Pública ou Privada */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  Privacidade da liga
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNovaVisibilidade('publica')}
+                    className={`rounded-2xl border p-3 text-left transition-all ${
+                      novaVisibilidade === 'publica'
+                        ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/50'
+                        : 'border-white/10 bg-black/35 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-black text-white">
+                      <Globe className="h-3.5 w-3.5 text-teal-300" />
+                      Pública
+                    </div>
+                    <p className="mt-1 text-[10px] text-slate-300 leading-snug">
+                      Outros técnicos podem encontrar e solicitar entrada. Você aprova cada novo
+                      membro.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNovaVisibilidade('privada')}
+                    className={`rounded-2xl border p-3 text-left transition-all ${
+                      novaVisibilidade === 'privada'
+                        ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/50'
+                        : 'border-white/10 bg-black/35 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-black text-white">
+                      <Lock className="h-3.5 w-3.5 text-amber-300" />
+                      Privada
+                    </div>
+                    <p className="mt-1 text-[10px] text-slate-300 leading-snug">
+                      Não aparece para os demais usuários. Entrada somente com o código único da
+                      liga.
+                    </p>
+                  </button>
                 </div>
               </div>
 
@@ -1411,7 +1821,7 @@ export function LigasTab({
                   htmlFor="codigo-convite-liga"
                   className="text-xs font-bold uppercase tracking-wider text-slate-300"
                 >
-                  Código de convite
+                  Código único da liga
                 </label>
                 <input
                   id="codigo-convite-liga"
@@ -1422,6 +1832,10 @@ export function LigasTab({
                   placeholder="Ex.: A7K9P2"
                   className="w-full rounded-xl border border-white/15 bg-black/50 px-3.5 py-2.5 text-center text-base font-black tracking-widest text-amber-300 uppercase placeholder:text-slate-500 placeholder:tracking-normal focus:border-emerald-400 focus:outline-none"
                 />
+                <p className="text-[11px] text-slate-400">
+                  Ligas privadas entram diretamente pelo código único. Em ligas públicas, o pedido é
+                  enviado para o criador aprovar.
+                </p>
               </div>
 
               {erroModalEntrar && (
@@ -1450,6 +1864,22 @@ export function LigasTab({
             </form>
           </div>
         </div>
+      )}
+
+      {/* ================= MODAL: HISTÓRICO E ESCALAÇÃO DE OUTRO TIME ================= */}
+      {membroInspecionado && (
+        <OpponentTeamModal
+          membro={membroInspecionado}
+          usuarioLogadoId={usuario.usuarioId}
+          rodadaAtual={rodadaAtual}
+          rodadasReveladas={rodadasReveladas}
+          clubesPorId={clubesPorId}
+          jogadoresPorId={jogadoresPorId}
+          tecnicosPorId={tecnicosPorId}
+          onAbrirFichaJogador={onAbrirFichaJogador}
+          onAbrirFichaTecnico={onAbrirFichaTecnico}
+          onClose={() => setMembroInspecionado(null)}
+        />
       )}
     </div>
   );

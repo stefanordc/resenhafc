@@ -2,10 +2,12 @@ import { round2 } from './scoring';
 
 export type TipoLiga = 'nacional' | 'pontos_corridos' | 'mata_mata' | 'personalizada';
 export type TipoLigaCriavel = Exclude<TipoLiga, 'nacional'>;
+export type VisibilidadeLiga = 'publica' | 'privada';
 
 export const LIGA_NACIONAL_ID = 'liga_nacional_2026';
 export const LIMITE_POR_MODALIDADE = 3;
 export const LIMITE_TOTAL_LIGAS = 10;
+export const FECHAMENTO_MERCADO_MINUTOS_ANTES = 60;
 
 export const ROTULO_TIPO_LIGA: Record<TipoLiga, string> = {
   nacional: 'Liga Nacional',
@@ -32,10 +34,15 @@ export interface MembroLiga {
   entrouEm?: string | null;
 }
 
+export interface SolicitacaoLiga extends MembroLiga {
+  solicitadoEm?: string | null;
+}
+
 export interface LigaItem {
   ligaId: string;
   nome: string;
   tipo: TipoLiga;
+  visibilidade?: VisibilidadeLiga;
   codigoConvite: string;
   criadorUsuarioId: string;
   rodadaInicio: number;
@@ -44,6 +51,29 @@ export interface LigaItem {
   maxParticipantes: number | null;
   criadoEm?: string | null;
   membros: MembroLiga[];
+  solicitacoesPendentes?: SolicitacaoLiga[];
+}
+
+export interface RodadaHistoricoAdversario {
+  rodada: number;
+  status: 'concluida' | 'confirmada' | 'rascunho';
+  formacao: string;
+  titulares: number[];
+  titularesDetalhes?: Array<{
+    id: number;
+    nome: string;
+    posicao: string;
+    clube: string;
+    preco: number;
+  }>;
+  reservas: Record<string, number>;
+  idTecnico: number | null;
+  nomeTecnico: string | null;
+  custoTotal: number;
+  caixa: number;
+  patrimonio: number;
+  pontosTotal: number;
+  pontosTecnico: number;
 }
 
 export interface ContagemLigasUsuario {
@@ -297,4 +327,57 @@ export function gerarChaveMataMata(liga: LigaItem): ChaveMataMata {
     fases,
     campeao: finalConfronto?.concluido ? finalConfronto.vencedor : null,
   };
+}
+
+/**
+ * Regra de fechamento do mercado: 1 hora (60 min) antes do primeiro jogo da rodada.
+ */
+export function mercadoEstaFechadoParaRodada(
+  horarioPrimeiroJogoMs: number,
+  agoraMs: number = Date.now(),
+  minutosAntes: number = FECHAMENTO_MERCADO_MINUTOS_ANTES
+): boolean {
+  const fechamentoMs = horarioPrimeiroJogoMs - minutosAntes * 60 * 1000;
+  return agoraMs >= fechamentoMs;
+}
+
+/**
+ * Garante que adversários NUNCA visualizem escalações de rodadas ainda não fechadas.
+ * - Enquanto o mercado da rodada atual estiver aberto: retorna somente rodadas < rodadaAtual concluídas.
+ * - Após o fechamento do mercado da rodada atual: permite ver até rodadaAtual (incluindo parcial).
+ */
+export function filtrarRodadasVisiveisAdversario<
+  T extends Pick<RodadaHistoricoAdversario, 'rodada' | 'status'>
+>(
+  rodadas: T[],
+  rodadaAtual: number,
+  mercadoFechadoRodadaAtual = false
+): T[] {
+  return rodadas
+    .filter((r) => {
+      if (r.rodada < rodadaAtual) {
+        return r.status === 'concluida';
+      }
+      if (r.rodada === rodadaAtual && mercadoFechadoRodadaAtual) {
+        return r.status === 'concluida' || r.status === 'confirmada';
+      }
+      return false;
+    })
+    .sort((a, b) => a.rodada - b.rodada);
+}
+
+/**
+ * Garante que apenas ligas PÚBLICAS apareçam na vitrine de descoberta para outros usuários.
+ * Ligas privadas nunca são exibidas para quem não participa.
+ */
+export function filtrarLigasPublicasVisiveis(
+  ligas: LigaItem[],
+  usuarioId: string
+): LigaItem[] {
+  return ligas.filter((l) => {
+    if (l.tipo === 'nacional') return false;
+    const vis = l.visibilidade ?? 'publica';
+    if (vis !== 'publica') return false;
+    return !l.membros.some((m) => m.usuarioId === usuarioId);
+  });
 }

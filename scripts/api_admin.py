@@ -180,6 +180,7 @@ def _garantir_schema(con: duckdb.DuckDBPyConnection) -> None:
             liga_id VARCHAR PRIMARY KEY,
             nome VARCHAR NOT NULL,
             tipo VARCHAR NOT NULL,
+            visibilidade VARCHAR NOT NULL DEFAULT 'publica',
             codigo_convite VARCHAR NOT NULL,
             criador_usuario_id VARCHAR NOT NULL,
             rodada_inicio INTEGER NOT NULL,
@@ -188,10 +189,19 @@ def _garantir_schema(con: duckdb.DuckDBPyConnection) -> None:
             max_participantes INTEGER,
             criado_em TIMESTAMP
         );
+        ALTER TABLE resenha_fc_ligas ADD COLUMN IF NOT EXISTS visibilidade VARCHAR DEFAULT 'publica';
         CREATE TABLE IF NOT EXISTS resenha_fc_liga_membros (
             liga_id VARCHAR NOT NULL,
             usuario_id VARCHAR NOT NULL,
             entrou_em TIMESTAMP,
+            PRIMARY KEY (liga_id, usuario_id)
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_liga_solicitacoes (
+            liga_id VARCHAR NOT NULL,
+            usuario_id VARCHAR NOT NULL,
+            status VARCHAR NOT NULL DEFAULT 'pendente',
+            criado_em TIMESTAMP,
+            respondido_em TIMESTAMP,
             PRIMARY KEY (liga_id, usuario_id)
         );
         """
@@ -1937,6 +1947,7 @@ class CriarLigaBody(BaseModel):
     usuarioId: str = Field(..., min_length=1, max_length=60)
     nome: str = Field(..., min_length=3, max_length=40)
     tipo: str = Field(..., min_length=3, max_length=30)
+    visibilidade: str = Field(default="publica", min_length=6, max_length=12)
     rodadaInicio: int = Field(default=1, ge=1, le=38)
     duracaoRodadas: int = Field(default=38, ge=1, le=38)
     maxParticipantes: int | None = Field(default=None, ge=4, le=32)
@@ -1946,6 +1957,15 @@ class EntrarLigaBody(BaseModel):
     usuarioId: str = Field(..., min_length=1, max_length=60)
     codigoConvite: str = Field(default="", max_length=20)
     ligaId: str = Field(default="", max_length=80)
+
+
+class ResponderSolicitacaoBody(BaseModel):
+    criadorUsuarioId: str = Field(..., min_length=1, max_length=60)
+    acao: str = Field(..., min_length=5, max_length=12)  # 'aceitar' | 'recusar'
+
+
+VISIBILIDADES_LIGA_VALIDAS = {"publica", "privada"}
+FECHAMENTO_MERCADO_ANTES_MINUTOS = 60
 
 
 def _gerar_codigo_convite(con: duckdb.DuckDBPyConnection) -> str:
@@ -1969,10 +1989,10 @@ def _garantir_liga_nacional(con: duckdb.DuckDBPyConnection, uid_extra: str | Non
         con.execute(
             """
             INSERT INTO resenha_fc_ligas (
-                liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                liga_id, nome, tipo, visibilidade, codigo_convite, criador_usuario_id,
                 rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
             )
-            VALUES (?, 'Liga Nacional', 'nacional', 'NACIONAL', 'sistema', 1, 38, 38, NULL, ?)
+            VALUES (?, 'Liga Nacional', 'nacional', 'publica', 'NACIONAL', 'sistema', 1, 38, 38, NULL, ?)
             """,
             [LIGA_NACIONAL_ID, agora],
         )
@@ -2117,7 +2137,10 @@ def _carregar_mapa_membros_ligas(
 
 
 def _serializar_ligas(
-    con: duckdb.DuckDBPyConnection, liga_rows: list[tuple[Any, ...]]
+    con: duckdb.DuckDBPyConnection,
+    liga_rows: list[tuple[Any, ...]],
+    visualizador_uid: str | None = None,
+    ocultar_codigo_nao_membro: bool = False,
 ) -> list[dict[str, Any]]:
     if not liga_rows:
         return []
@@ -2133,8 +2156,32 @@ def _serializar_ligas(
         liga_ids,
     ).fetchall()
 
-    membros_por_liga: dict[str, list[tuple[str, str | None]]] = {}
+    # Busca solicitações pendentes apenas para ligas em que o visualizador é o criador
+    ligas_do_criador = [
+        str(r[0]) for r in liga_rows if visualizador_uid and str(r[4]) == visualizador_uid
+    ]
+    solicitacoes_por_liga: dict[str, list[tuple[str, str | None]]] = {}
     todos_uids: set[str] = set()
+
+    if ligas_do_criador:
+        ph_sol = ", ".join("?" for _ in ligas_do_criador)
+        sol_rows = con.execute(
+            f"""
+            SELECT liga_id, usuario_id, criado_em
+            FROM resenha_fc_liga_solicitacoes
+            WHERE liga_id IN ({ph_sol}) AND status = 'pendente'
+            ORDER BY criado_em ASC
+            """,
+            ligas_do_criador,
+        ).fetchall()
+        for sr in sol_rows:
+            lid_s = str(sr[0])
+            uid_s = str(sr[1])
+            criado_s = sr[2].isoformat() if sr[2] else None
+            solicitacoes_por_liga.setdefault(lid_s, []).append((uid_s, criado_s))
+            todos_uids.add(uid_s)
+
+    membros_por_liga: dict[str, list[tuple[str, str | None]]] = {}
     for mr in membro_rows:
         lid = str(mr[0])
         uid = str(mr[1])
@@ -2148,16 +2195,33 @@ def _serializar_ligas(
     for r in liga_rows:
         lid = str(r[0])
         membros_lista = []
+        eh_membro_vis = False
         for uid, entrou in membros_por_liga.get(lid, []):
+            if visualizador_uid and uid == visualizador_uid:
+                eh_membro_vis = True
             base = mapa_users.get(uid)
             if base:
                 membros_lista.append({**base, "entrouEm": entrou})
+
+        sols_lista = []
+        for uid_s, criado_s in solicitacoes_por_liga.get(lid, []):
+            base_s = mapa_users.get(uid_s)
+            if base_s:
+                sols_lista.append({**base_s, "solicitadoEm": criado_s})
+
+        vis = str(r[10]).strip().lower() if len(r) > 10 and r[10] else "publica"
+        if vis not in VISIBILIDADES_LIGA_VALIDAS:
+            vis = "publica"
+
+        codigo_out = "" if (ocultar_codigo_nao_membro and not eh_membro_vis) else str(r[3])
+
         resultado.append(
             {
                 "ligaId": lid,
                 "nome": str(r[1]),
                 "tipo": str(r[2]),
-                "codigoConvite": str(r[3]),
+                "visibilidade": vis,
+                "codigoConvite": codigo_out,
                 "criadorUsuarioId": str(r[4]),
                 "rodadaInicio": int(r[5]),
                 "duracaoRodadas": int(r[6]),
@@ -2165,6 +2229,7 @@ def _serializar_ligas(
                 "maxParticipantes": int(r[8]) if r[8] is not None else None,
                 "criadoEm": r[9].isoformat() if r[9] else None,
                 "membros": membros_lista,
+                "solicitacoesPendentes": sols_lista,
             }
         )
     return resultado
@@ -2200,7 +2265,8 @@ def listar_ligas_usuario(usuarioId: str = Query(..., min_length=1, max_length=60
         minhas_rows = con.execute(
             """
             SELECT l.liga_id, l.nome, l.tipo, l.codigo_convite, l.criador_usuario_id,
-                   l.rodada_inicio, l.duracao_rodadas, l.rodada_fim, l.max_participantes, l.criado_em
+                   l.rodada_inicio, l.duracao_rodadas, l.rodada_fim, l.max_participantes,
+                   l.criado_em, COALESCE(l.visibilidade, 'publica')
             FROM resenha_fc_ligas l
             JOIN resenha_fc_liga_membros m ON m.liga_id = l.liga_id
             WHERE m.usuario_id = ?
@@ -2209,26 +2275,46 @@ def listar_ligas_usuario(usuarioId: str = Query(..., min_length=1, max_length=60
             [uid],
         ).fetchall()
 
+        # Apenas ligas PÚBLICAS ficam visíveis para solicitação de entrada; ligas privadas NUNCA aparecem aqui
         disponiveis_rows = con.execute(
             """
             SELECT l.liga_id, l.nome, l.tipo, l.codigo_convite, l.criador_usuario_id,
-                   l.rodada_inicio, l.duracao_rodadas, l.rodada_fim, l.max_participantes, l.criado_em
+                   l.rodada_inicio, l.duracao_rodadas, l.rodada_fim, l.max_participantes,
+                   l.criado_em, COALESCE(l.visibilidade, 'publica')
             FROM resenha_fc_ligas l
             WHERE l.tipo != 'nacional'
+              AND COALESCE(l.visibilidade, 'publica') = 'publica'
               AND l.liga_id NOT IN (
                   SELECT liga_id FROM resenha_fc_liga_membros WHERE usuario_id = ?
               )
             ORDER BY l.criado_em DESC
-            LIMIT 30
+            LIMIT 40
             """,
             [uid],
         ).fetchall()
 
-        minhas = _serializar_ligas(con, minhas_rows)
-        disponiveis = _serializar_ligas(con, disponiveis_rows)
+        sol_pendentes_rows = con.execute(
+            """
+            SELECT liga_id
+            FROM resenha_fc_liga_solicitacoes
+            WHERE usuario_id = ? AND status = 'pendente'
+            """,
+            [uid],
+        ).fetchall()
+        minhas_solicitacoes = [str(r[0]) for r in sol_pendentes_rows]
+
+        minhas = _serializar_ligas(con, minhas_rows, visualizador_uid=uid)
+        disponiveis = _serializar_ligas(
+            con, disponiveis_rows, visualizador_uid=uid, ocultar_codigo_nao_membro=True
+        )
         contagem = _contar_ligas_usuario_db(con, uid)
 
-    return {"ligas": minhas, "ligasDisponiveis": disponiveis, "contagem": contagem}
+    return {
+        "ligas": minhas,
+        "ligasDisponiveis": disponiveis,
+        "minhasSolicitacoesPendentes": minhas_solicitacoes,
+        "contagem": contagem,
+    }
 
 
 @app.post("/api/ligas")
@@ -2236,6 +2322,7 @@ def criar_liga(body: CriarLigaBody) -> dict[str, Any]:
     uid = normalizar_usuario_id(body.usuarioId)
     nome = re.sub(r"\s+", " ", body.nome.strip())
     tipo = body.tipo.strip().lower()
+    visibilidade = body.visibilidade.strip().lower()
 
     if len(nome) < 3 or len(nome) > 40:
         raise HTTPException(
@@ -2243,6 +2330,10 @@ def criar_liga(body: CriarLigaBody) -> dict[str, Any]:
         )
     if tipo not in TIPOS_LIGA_CRIAVEIS:
         raise HTTPException(status_code=400, detail="Modalidade de liga inválida.")
+    if visibilidade not in VISIBILIDADES_LIGA_VALIDAS:
+        raise HTTPException(
+            status_code=400, detail="Visibilidade inválida. Escolha pública ou privada."
+        )
 
     with _LOCK:
         con = get_con()
@@ -2286,15 +2377,16 @@ def criar_liga(body: CriarLigaBody) -> dict[str, Any]:
         con.execute(
             """
             INSERT INTO resenha_fc_ligas (
-                liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                liga_id, nome, tipo, visibilidade, codigo_convite, criador_usuario_id,
                 rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 liga_id,
                 nome,
                 tipo,
+                visibilidade,
                 codigo,
                 uid,
                 rodada_inicio,
@@ -2315,15 +2407,68 @@ def criar_liga(body: CriarLigaBody) -> dict[str, Any]:
         row = con.execute(
             """
             SELECT liga_id, nome, tipo, codigo_convite, criador_usuario_id,
-                   rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+                   rodada_inicio, duracao_rodadas, rodada_fim, max_participantes,
+                   criado_em, COALESCE(visibilidade, 'publica')
             FROM resenha_fc_ligas
             WHERE liga_id = ?
             """,
             [liga_id],
         ).fetchall()
-        liga_serializada = _serializar_ligas(con, row)[0]
+        liga_serializada = _serializar_ligas(con, row, visualizador_uid=uid)[0]
 
     return {"ok": True, "liga": liga_serializada}
+
+
+def _registrar_solicitacao_liga_publica(
+    con: duckdb.DuckDBPyConnection, lid: str, uid: str, tipo: str, max_part: int | None
+) -> None:
+    if tipo in TIPOS_LIGA_CRIAVEIS:
+        contagem = _contar_ligas_usuario_db(con, uid)
+        if contagem[tipo] >= LIMITE_POR_MODALIDADE:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Você já atingiu o limite de {LIMITE_POR_MODALIDADE} ligas na modalidade {ROTULO_TIPO_LIGA_API[tipo]}.",
+            )
+        if contagem["total"] >= LIMITE_TOTAL_LIGAS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Você já atingiu o limite máximo de {LIMITE_TOTAL_LIGAS} ligas simultâneas.",
+            )
+
+    if max_part is not None:
+        qtd_atual = int(
+            con.execute(
+                "SELECT COUNT(*) FROM resenha_fc_liga_membros WHERE liga_id = ?", [lid]
+            ).fetchone()[0]
+        )
+        if qtd_atual >= max_part:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Esta liga já atingiu o limite de {max_part} participantes.",
+            )
+
+    ja_sol = con.execute(
+        "SELECT status FROM resenha_fc_liga_solicitacoes WHERE liga_id = ? AND usuario_id = ?",
+        [lid, uid],
+    ).fetchone()
+    if ja_sol and str(ja_sol[0]) == "pendente":
+        raise HTTPException(
+            status_code=409,
+            detail="Você já enviou uma solicitação para esta liga. Aguarde a aprovação do criador.",
+        )
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    con.execute(
+        "DELETE FROM resenha_fc_liga_solicitacoes WHERE liga_id = ? AND usuario_id = ?",
+        [lid, uid],
+    )
+    con.execute(
+        """
+        INSERT INTO resenha_fc_liga_solicitacoes (liga_id, usuario_id, status, criado_em, respondido_em)
+        VALUES (?, ?, 'pendente', ?, NULL)
+        """,
+        [lid, uid, agora],
+    )
 
 
 @app.post("/api/ligas/entrar")
@@ -2342,7 +2487,8 @@ def entrar_liga(body: EntrarLigaBody) -> dict[str, Any]:
             row = con.execute(
                 """
                 SELECT liga_id, nome, tipo, codigo_convite, criador_usuario_id,
-                       rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+                       rodada_inicio, duracao_rodadas, rodada_fim, max_participantes,
+                       criado_em, COALESCE(visibilidade, 'publica')
                 FROM resenha_fc_ligas
                 WHERE liga_id = ?
                 """,
@@ -2352,7 +2498,8 @@ def entrar_liga(body: EntrarLigaBody) -> dict[str, Any]:
             row = con.execute(
                 """
                 SELECT liga_id, nome, tipo, codigo_convite, criador_usuario_id,
-                       rodada_inicio, duracao_rodadas, rodada_fim, max_participantes, criado_em
+                       rodada_inicio, duracao_rodadas, rodada_fim, max_participantes,
+                       criado_em, COALESCE(visibilidade, 'publica')
                 FROM resenha_fc_ligas
                 WHERE UPPER(codigo_convite) = ?
                 """,
@@ -2365,8 +2512,11 @@ def entrar_liga(body: EntrarLigaBody) -> dict[str, Any]:
             )
 
         lid = str(row[0])
+        nome_liga = str(row[1])
         tipo = str(row[2])
+        codigo_real = str(row[3]).strip().upper()
         max_part = int(row[8]) if row[8] is not None else None
+        vis = str(row[10]).strip().lower() if row[10] else "publica"
 
         ja_membro = con.execute(
             "SELECT 1 FROM resenha_fc_liga_membros WHERE liga_id = ? AND usuario_id = ?",
@@ -2374,6 +2524,24 @@ def entrar_liga(body: EntrarLigaBody) -> dict[str, Any]:
         ).fetchone()
         if ja_membro:
             raise HTTPException(status_code=409, detail="Você já participa desta liga.")
+
+        # Liga PRIVADA: exige obrigatoriamente o código único da liga (nunca por ligaId direto)
+        if vis == "privada":
+            if not codigo or codigo != codigo_real:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Esta é uma liga privada. Para entrar, informe o código único da liga.",
+                )
+        else:
+            # Liga PÚBLICA: em hipótese alguma entra direto — gera solicitação para o criador aprovar
+            _registrar_solicitacao_liga_publica(con, lid, uid, tipo, max_part)
+            return {
+                "ok": True,
+                "pendenteAprovacao": True,
+                "ligaId": lid,
+                "nomeLiga": nome_liga,
+                "mensagem": f'Solicitação enviada para "{nome_liga}"! Aguarde a aprovação do criador.',
+            }
 
         if tipo in TIPOS_LIGA_CRIAVEIS:
             contagem = _contar_ligas_usuario_db(con, uid)
@@ -2408,9 +2576,265 @@ def entrar_liga(body: EntrarLigaBody) -> dict[str, Any]:
             """,
             [lid, uid, agora],
         )
-        liga_serializada = _serializar_ligas(con, [row])[0]
+        liga_serializada = _serializar_ligas(con, [row], visualizador_uid=uid)[0]
 
-    return {"ok": True, "liga": liga_serializada}
+    return {"ok": True, "pendenteAprovacao": False, "liga": liga_serializada}
+
+
+@app.post("/api/ligas/{liga_id}/solicitar")
+def solicitar_entrada_liga(
+    liga_id: str, usuarioId: str = Query(..., min_length=1, max_length=60)
+) -> dict[str, Any]:
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        con = get_con()
+        _garantir_liga_nacional(con, uid)
+        row = con.execute(
+            """
+            SELECT liga_id, nome, tipo, max_participantes, COALESCE(visibilidade, 'publica')
+            FROM resenha_fc_ligas
+            WHERE liga_id = ?
+            """,
+            [liga_id],
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Liga não encontrada.")
+
+        lid = str(row[0])
+        nome_liga = str(row[1])
+        tipo = str(row[2])
+        max_part = int(row[3]) if row[3] is not None else None
+        vis = str(row[4]).strip().lower() if row[4] else "publica"
+
+        if vis != "publica" or tipo == "nacional":
+            raise HTTPException(
+                status_code=403,
+                detail="Esta liga não aceita solicitações públicas. Use o código único se for privada.",
+            )
+
+        ja_membro = con.execute(
+            "SELECT 1 FROM resenha_fc_liga_membros WHERE liga_id = ? AND usuario_id = ?",
+            [lid, uid],
+        ).fetchone()
+        if ja_membro:
+            raise HTTPException(status_code=409, detail="Você já participa desta liga.")
+
+        _registrar_solicitacao_liga_publica(con, lid, uid, tipo, max_part)
+
+    return {
+        "ok": True,
+        "pendenteAprovacao": True,
+        "ligaId": lid,
+        "nomeLiga": nome_liga,
+        "mensagem": f'Solicitação enviada para "{nome_liga}"! Aguarde a aprovação do criador.',
+    }
+
+
+@app.delete("/api/ligas/{liga_id}/solicitar")
+def cancelar_solicitacao_liga(
+    liga_id: str, usuarioId: str = Query(..., min_length=1, max_length=60)
+) -> dict[str, Any]:
+    uid = normalizar_usuario_id(usuarioId)
+    with _LOCK:
+        con = get_con()
+        con.execute(
+            """
+            DELETE FROM resenha_fc_liga_solicitacoes
+            WHERE liga_id = ? AND usuario_id = ? AND status = 'pendente'
+            """,
+            [liga_id, uid],
+        )
+    return {"ok": True}
+
+
+@app.post("/api/ligas/{liga_id}/solicitacoes/{solicitante_id}/responder")
+def responder_solicitacao_liga(
+    liga_id: str, solicitante_id: str, body: ResponderSolicitacaoBody
+) -> dict[str, Any]:
+    criador_uid = normalizar_usuario_id(body.criadorUsuarioId)
+    sol_uid = normalizar_usuario_id(solicitante_id)
+    acao = body.acao.strip().lower()
+    if acao not in ("aceitar", "recusar"):
+        raise HTTPException(status_code=400, detail="Ação inválida. Use 'aceitar' ou 'recusar'.")
+
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            """
+            SELECT liga_id, nome, tipo, codigo_convite, criador_usuario_id,
+                   rodada_inicio, duracao_rodadas, rodada_fim, max_participantes,
+                   criado_em, COALESCE(visibilidade, 'publica')
+            FROM resenha_fc_ligas
+            WHERE liga_id = ?
+            """,
+            [liga_id],
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Liga não encontrada.")
+        if str(row[4]) != criador_uid:
+            raise HTTPException(
+                status_code=403,
+                detail="Apenas o criador da liga pode aceitar ou recusar solicitações.",
+            )
+
+        sol_row = con.execute(
+            """
+            SELECT status FROM resenha_fc_liga_solicitacoes
+            WHERE liga_id = ? AND usuario_id = ?
+            """,
+            [liga_id, sol_uid],
+        ).fetchone()
+        if not sol_row or str(sol_row[0]) != "pendente":
+            raise HTTPException(status_code=404, detail="Solicitação pendente não encontrada.")
+
+        agora = datetime.now(timezone.utc).replace(tzinfo=None)
+        if acao == "recusar":
+            con.execute(
+                """
+                UPDATE resenha_fc_liga_solicitacoes
+                SET status = 'recusada', respondido_em = ?
+                WHERE liga_id = ? AND usuario_id = ?
+                """,
+                [agora, liga_id, sol_uid],
+            )
+            liga_atualizada = _serializar_ligas(con, [row], visualizador_uid=criador_uid)[0]
+            return {"ok": True, "acao": "recusar", "liga": liga_atualizada}
+
+        # Aceitar: revalida limites do solicitante e capacidade da liga
+        tipo = str(row[2])
+        max_part = int(row[8]) if row[8] is not None else None
+        ja_membro = con.execute(
+            "SELECT 1 FROM resenha_fc_liga_membros WHERE liga_id = ? AND usuario_id = ?",
+            [liga_id, sol_uid],
+        ).fetchone()
+
+        if not ja_membro:
+            if tipo in TIPOS_LIGA_CRIAVEIS:
+                cont_sol = _contar_ligas_usuario_db(con, sol_uid)
+                if cont_sol[tipo] >= LIMITE_POR_MODALIDADE:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Este usuário já atingiu o limite de {LIMITE_POR_MODALIDADE} ligas em {ROTULO_TIPO_LIGA_API[tipo]}.",
+                    )
+                if cont_sol["total"] >= LIMITE_TOTAL_LIGAS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Este usuário já atingiu o limite máximo de {LIMITE_TOTAL_LIGAS} ligas simultâneas.",
+                    )
+            if max_part is not None:
+                qtd_atual = int(
+                    con.execute(
+                        "SELECT COUNT(*) FROM resenha_fc_liga_membros WHERE liga_id = ?",
+                        [liga_id],
+                    ).fetchone()[0]
+                )
+                if qtd_atual >= max_part:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Esta liga já atingiu o limite de {max_part} participantes.",
+                    )
+
+            con.execute(
+                """
+                INSERT INTO resenha_fc_liga_membros (liga_id, usuario_id, entrou_em)
+                VALUES (?, ?, ?)
+                """,
+                [liga_id, sol_uid, agora],
+            )
+
+        con.execute(
+            """
+            UPDATE resenha_fc_liga_solicitacoes
+            SET status = 'aceita', respondido_em = ?
+            WHERE liga_id = ? AND usuario_id = ?
+            """,
+            [agora, liga_id, sol_uid],
+        )
+        liga_atualizada = _serializar_ligas(con, [row], visualizador_uid=criador_uid)[0]
+
+    return {"ok": True, "acao": "aceitar", "liga": liga_atualizada}
+
+
+@app.get("/api/times/{target_usuario_id}/historico")
+def obter_historico_time_adversario(
+    target_usuario_id: str,
+    solicitanteId: str = Query(default="", max_length=60),
+    temporada: int = Query(default=2026),
+) -> dict[str, Any]:
+    """
+    Retorna o perfil e o histórico de pontuações e escalações de um time.
+    SEGURANÇA: em hipótese alguma retorna a escalação de uma rodada que ainda não foi fechada
+    (enquanto o mercado da rodada atual estiver aberto — fecha 1h antes do 1º jogo).
+    """
+    alvo_uid = normalizar_usuario_id(target_usuario_id)
+    _ = normalizar_usuario_id(solicitanteId) if solicitanteId.strip() else ""
+
+    with _LOCK:
+        con = get_con()
+        rodada_ref = _obter_rodada_referencia_db(con, temporada)
+        mapa = _carregar_mapa_membros_ligas(con, {alvo_uid})
+        perfil = mapa.get(alvo_uid)
+        if not perfil:
+            raise HTTPException(status_code=404, detail="Time não encontrado.")
+
+        # Enquanto a rodada atual (rodada_ref) não foi fechada, retornamos ESTRITAMENTE
+        # rodadas concluídas anteriores (rodada < rodada_ref AND status = 'concluida').
+        # Nunca expõe 'rascunho' nem 'confirmada' de rodada aberta!
+        rows = con.execute(
+            """
+            SELECT
+                rodada,
+                status,
+                formacao,
+                titulares_json,
+                titulares_nomes_json,
+                reservas_json,
+                id_tecnico,
+                nome_tecnico,
+                custo_total,
+                caixa,
+                patrimonio,
+                pontos_total,
+                pontos_tecnico
+            FROM resenha_fc_escalacoes
+            WHERE usuario_id = ?
+              AND temporada = ?
+              AND status = 'concluida'
+              AND rodada < ?
+            ORDER BY rodada ASC
+            """,
+            [alvo_uid, int(temporada), int(rodada_ref)],
+        ).fetchall()
+
+    rodadas_fechadas: list[dict[str, Any]] = []
+    for r in rows:
+        rodadas_fechadas.append(
+            {
+                "rodada": int(r[0]),
+                "status": str(r[1]),
+                "formacao": str(r[2] or "4-3-3"),
+                "titulares": _safe_json_loads(r[3], []),
+                "titularesDetalhes": _safe_json_loads(r[4], []),
+                "reservas": _safe_json_loads(r[5], {}),
+                "idTecnico": int(r[6]) if r[6] is not None else None,
+                "nomeTecnico": str(r[7]) if r[7] else None,
+                "custoTotal": round(float(r[8]), 2) if r[8] is not None else 0.0,
+                "caixa": round(float(r[9]), 2) if r[9] is not None else 0.0,
+                "patrimonio": round(float(r[10]), 2) if r[10] is not None else 100.0,
+                "pontosTotal": round(float(r[11]), 2) if r[11] is not None else 0.0,
+                "pontosTecnico": round(float(r[12]), 2) if r[12] is not None else 0.0,
+            }
+        )
+
+    return {
+        "ok": True,
+        "temporada": int(temporada),
+        "rodadaAtual": int(rodada_ref),
+        "mercadoAbertoRodadaAtual": True,
+        "fechamentoMercadoMinutosAntes": FECHAMENTO_MERCADO_ANTES_MINUTOS,
+        "time": perfil,
+        "rodadas": rodadas_fechadas,
+    }
 
 
 @app.delete("/api/ligas/{liga_id}/sair")
@@ -2441,6 +2865,7 @@ def sair_liga(
             ).fetchone()[0]
         )
         if restantes == 0:
+            con.execute("DELETE FROM resenha_fc_liga_solicitacoes WHERE liga_id = ?", [liga_id])
             con.execute("DELETE FROM resenha_fc_ligas WHERE liga_id = ?", [liga_id])
 
     return {"ok": True}
