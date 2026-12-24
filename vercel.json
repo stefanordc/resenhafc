@@ -1,5 +1,14 @@
 {
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 30
+    }
+  },
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.py"
+    },
     {
       "source": "/((?!data/|assets/|api/|logo\\.png|favicon\\.png).*)",
       "destination": "/index.html"

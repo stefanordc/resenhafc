@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -86,10 +85,28 @@ _CON: duckdb.DuckDBPyConnection | None = None
 
 def get_con() -> duckdb.DuckDBPyConnection:
     global _CON
+    if _CON is not None:
+        try:
+            _CON.execute("SELECT 1")
+            return _CON
+        except Exception:
+            _CON = None
     if _CON is None:
         if not os.environ.get("MOTHERDUCK_TOKEN"):
-            raise RuntimeError("MOTHERDUCK_TOKEN não encontrado no .env.")
-        con = duckdb.connect(f"md:{DB_NAME}")
+            raise RuntimeError("MOTHERDUCK_TOKEN não encontrado nas variáveis de ambiente.")
+        if os.environ.get("VERCEL"):
+            os.environ["HOME"] = "/tmp"
+            ext_dir = Path("/tmp/.duckdb/extensions")
+            ext_dir.mkdir(parents=True, exist_ok=True)
+            con = duckdb.connect(
+                f"md:{DB_NAME}",
+                config={
+                    "home_directory": "/tmp",
+                    "extension_directory": str(ext_dir),
+                },
+            )
+        else:
+            con = duckdb.connect(f"md:{DB_NAME}")
         con.execute(
             """
             CREATE TABLE IF NOT EXISTS resenha_fc_jogadores (
@@ -291,8 +308,8 @@ def get_con() -> duckdb.DuckDBPyConnection:
 
 
 def sincronizar_bootstrap_local(edicoes: dict[int, dict[str, Any]]) -> None:
-    """Atualiza public/data/bootstrap.json com as edições salvas para persistir no build/Vercel."""
-    if not BOOTSTRAP_PATH.is_file():
+    """Atualiza public/data/bootstrap.json com as edições salvas em ambiente local."""
+    if os.environ.get("VERCEL") or not BOOTSTRAP_PATH.is_file():
         return
     try:
         data = json.loads(BOOTSTRAP_PATH.read_text(encoding="utf-8"))
@@ -325,8 +342,8 @@ def sincronizar_bootstrap_local(edicoes: dict[int, dict[str, Any]]) -> None:
 
 
 def sincronizar_bootstrap_tecnicos_local(edicoes_tec: dict[int, dict[str, Any]]) -> None:
-    """Atualiza os nomes editados dos técnicos em public/data/bootstrap.json."""
-    if not BOOTSTRAP_PATH.is_file():
+    """Atualiza os nomes editados dos técnicos em public/data/bootstrap.json em ambiente local."""
+    if os.environ.get("VERCEL") or not BOOTSTRAP_PATH.is_file():
         return
     try:
         data = json.loads(BOOTSTRAP_PATH.read_text(encoding="utf-8"))
@@ -2440,4 +2457,6 @@ def sair_liga(
 
 
 if __name__ == "__main__":
+    import uvicorn
+
     uvicorn.run(app, host="127.0.0.1", port=8001, log_level="info")
