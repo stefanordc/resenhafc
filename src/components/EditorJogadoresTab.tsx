@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
+  ArrowRight,
   Ban,
   Check,
   CheckCircle2,
@@ -7,9 +9,11 @@ import {
   Loader2,
   Lock,
   PencilLine,
+  PlaneTakeoff,
   RotateCcw,
   Search,
   ShieldAlert,
+  Undo2,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -22,13 +26,16 @@ import {
   sugerirOrdemPosicoesEmMassa,
   type RegistroIndisponibilidade,
   type StatusDisponibilidade,
+  type TipoTransferenciaMercado,
+  type TransferenciaMercadoRegistro,
 } from '../engine/editorHelpers';
-import { PersonAvatar, PosicaoBadge } from './BrandMark';
+import { ClubBadge, PersonAvatar, PosicaoBadge } from './BrandMark';
 import {
   construirCaminhoAba,
   navegarParaCaminho,
   obterPathnameAtual,
   parsearRota,
+  type SubAbaEditorRota,
 } from '../state/router';
 
 export interface EdicaoJogador {
@@ -44,7 +51,7 @@ export interface EdicaoTecnico {
   atualizadoEm?: string | null;
 }
 
-type SubAbaEditor = 'disponibilidade' | 'jogador_posicao';
+type SubAbaEditor = SubAbaEditorRota;
 type FiltroStatusDisp = 'TODOS' | 'INDISPONIVEIS' | 'suspenso' | 'lesionado' | 'disponivel';
 type FiltroPosicaoEditor = 'TODOS' | PosicaoDetalhada | 'TEC';
 type ItemEdicao =
@@ -58,6 +65,8 @@ interface EditorJogadoresTabProps {
   clubesPorId: Map<number, Clube>;
   clubesAtuaisJogadores: Record<number, number>;
   clubesAtuaisTecnicos: Record<number, number>;
+  jogadoresVendidosSet: Set<number>;
+  transferenciasMercado: TransferenciaMercadoRegistro[];
   edicoesSalvas: Record<number, EdicaoJogador>;
   edicoesTecnicosSalvas: Record<number, EdicaoTecnico>;
   rodadaAtual: number;
@@ -70,6 +79,16 @@ interface EditorJogadoresTabProps {
     rodada: number,
     idsJogadores: number[],
     status: StatusDisponibilidade
+  ) => Promise<{ ok: boolean; erro?: string }>;
+  onCriarTransferenciaMercado: (params: {
+    idJogador: number;
+    rodadaEfetiva: number;
+    idClubeOrigem: number | null;
+    tipo: TipoTransferenciaMercado;
+    idClubeDestino: number | null;
+  }) => Promise<{ ok: boolean; erro?: string }>;
+  onCancelarTransferenciaMercado: (
+    idTransferencia: string
   ) => Promise<{ ok: boolean; erro?: string }>;
   onSalvarEdicao: (
     idJogador: number,
@@ -100,6 +119,8 @@ export function EditorJogadoresTab({
   clubesPorId,
   clubesAtuaisJogadores,
   clubesAtuaisTecnicos,
+  jogadoresVendidosSet,
+  transferenciasMercado,
   edicoesSalvas,
   edicoesTecnicosSalvas,
   rodadaAtual,
@@ -109,6 +130,8 @@ export function EditorJogadoresTab({
   apiConectada,
   onTrocarRodadaDisponibilidade,
   onAtualizarDisponibilidade,
+  onCriarTransferenciaMercado,
+  onCancelarTransferenciaMercado,
   onSalvarEdicao,
   onSalvarEdicaoTecnico,
   onSalvarPosicaoEmMassa,
@@ -240,11 +263,82 @@ export function EditorJogadoresTab({
     setPagina(1);
   }, [busca, filtroClube, filtroPos, soEditados]);
 
-  const obterClubesDoJogador = (j: JogadorCatalogo): number[] => {
-    if (j.clubesTemporada && j.clubesTemporada.length > 0) {
-      return j.clubesTemporada;
+  // Estados da aba Mercado (transferências de jogadores)
+  const [buscaMercado, setBuscaMercado] = useState('');
+  const [filtroClubeMercado, setFiltroClubeMercado] = useState<number>(0);
+  const [jogadorMercadoSelId, setJogadorMercadoSelId] = useState<number | null>(null);
+  const [tipoTransferenciaSel, setTipoTransferenciaSel] =
+    useState<TipoTransferenciaMercado>('nacional');
+  const [clubeDestinoSel, setClubeDestinoSel] = useState<number>(0);
+  const [salvandoTransferencia, setSalvandoTransferencia] = useState(false);
+  const [cancelandoTransferenciaId, setCancelandoTransferenciaId] = useState<string | null>(null);
+  const [mostrarCanceladasMercado, setMostrarCanceladasMercado] = useState(false);
+
+  const transferenciasAtivas = useMemo(
+    () => transferenciasMercado.filter((t) => t.ativo),
+    [transferenciasMercado]
+  );
+
+  const jogadoresMercadoCandidatos = useMemo(() => {
+    const termo = normalizarTextoBusca(buscaMercado);
+    return jogadores
+      .filter((j) => {
+        const vendido = jogadoresVendidosSet.has(j.id);
+        const idClubeAtual = clubesAtuaisJogadores[j.id] ?? j.idClubeInicial;
+        if (filtroClubeMercado !== 0) {
+          if (vendido || idClubeAtual !== filtroClubeMercado) return false;
+        }
+        if (termo) {
+          const clube = clubesPorId.get(idClubeAtual);
+          const alvo = normalizarTextoBusca(
+            `${j.nome} ${j.nomeOriginal ?? ''} ${clube?.nome ?? ''} ${clube?.sigla ?? ''}`
+          );
+          if (!alvo.includes(termo)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  }, [jogadores, buscaMercado, filtroClubeMercado, jogadoresVendidosSet, clubesAtuaisJogadores, clubesPorId]);
+
+  const jogadorMercadoSelecionado =
+    jogadorMercadoSelId !== null ? jogadoresPorId.get(jogadorMercadoSelId) ?? null : null;
+
+  const handleConfirmarTransferencia = async () => {
+    if (!jogadorMercadoSelecionado) return;
+    const idOrigem =
+      clubesAtuaisJogadores[jogadorMercadoSelecionado.id] ??
+      jogadorMercadoSelecionado.idClubeInicial;
+    if (tipoTransferenciaSel === 'nacional' && (!clubeDestinoSel || clubeDestinoSel === idOrigem)) {
+      return;
     }
-    return [clubesAtuaisJogadores[j.id] ?? j.idClubeInicial];
+    setSalvandoTransferencia(true);
+    const res = await onCriarTransferenciaMercado({
+      idJogador: jogadorMercadoSelecionado.id,
+      rodadaEfetiva: rodadaAtual,
+      idClubeOrigem: idOrigem,
+      tipo: tipoTransferenciaSel,
+      idClubeDestino: tipoTransferenciaSel === 'nacional' ? clubeDestinoSel : null,
+    });
+    setSalvandoTransferencia(false);
+    if (res.ok) {
+      setJogadorMercadoSelId(null);
+      setClubeDestinoSel(0);
+      setTipoTransferenciaSel('nacional');
+    }
+  };
+
+  const handleCancelarTransferencia = async (idTransferencia: string) => {
+    setCancelandoTransferenciaId(idTransferencia);
+    await onCancelarTransferenciaMercado(idTransferencia);
+    setCancelandoTransferenciaId(null);
+  };
+
+  const obterClubesDoJogador = (j: JogadorCatalogo): number[] => {
+    const atual = clubesAtuaisJogadores[j.id] ?? j.idClubeInicial;
+    if (j.clubesTemporada && j.clubesTemporada.length > 0) {
+      return j.clubesTemporada.includes(atual) ? j.clubesTemporada : [...j.clubesTemporada, atual];
+    }
+    return [atual];
   };
 
   const obterClubesDoTecnico = (t: TecnicoCatalogo): number[] => {
@@ -648,6 +742,30 @@ export function EditorJogadoresTab({
           >
             <PencilLine className="h-4 w-4 shrink-0" />
             <span>Jogador e posição</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubAba('mercado')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-extrabold transition-all ${
+              subAba === 'mercado'
+                ? 'bg-[#16E57D] text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <ArrowLeftRight className="h-4 w-4 shrink-0" />
+            <span>Mercado</span>
+            {transferenciasAtivas.length > 0 && (
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-black tabular-nums ${
+                  subAba === 'mercado'
+                    ? 'bg-slate-950/15 text-slate-950'
+                    : 'bg-amber-400/20 text-amber-200'
+                }`}
+              >
+                {transferenciasAtivas.length}
+              </span>
+            )}
           </button>
         </div>
 
@@ -1532,6 +1650,418 @@ export function EditorJogadoresTab({
           </div>
         )}
       </div>
+        </div>
+      )}
+
+      {/* ================= ABA 3: MERCADO (TRANSFERÊNCIAS E VENDAS) ================= */}
+      {subAba === 'mercado' && (
+        <div className="space-y-4">
+          {/* Cabeçalho explicativo */}
+          <div className="rounded-2xl border border-emerald-500/25 bg-slate-900/90 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-black text-white flex items-center gap-2">
+                <ArrowLeftRight className="h-5 w-5 text-[#16E57D]" />
+                Mercado de Transferências
+              </h2>
+              <p className="mt-0.5 text-xs sm:text-sm text-slate-300">
+                Transfira jogadores entre clubes da Série A ou marque como <strong>Vendido</strong>{' '}
+                (saída para o exterior). Estatísticas, pontuação, foto e o clube de origem nos jogos
+                anteriores são mantidos integralmente.
+              </p>
+            </div>
+            <span className="self-start lg:self-center shrink-0 rounded-xl bg-amber-400/15 px-3 py-1.5 text-xs font-black text-amber-300 ring-1 ring-amber-400/35">
+              Válido a partir da Rodada {rodadaAtual}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Coluna esquerda: Selecionar jogador */}
+            <div className="lg:col-span-7 rounded-2xl border border-white/10 bg-slate-900/85 p-4 space-y-3">
+              <div className="text-xs font-black uppercase tracking-wider text-slate-300">
+                1. Selecione o jogador para transferir
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-7 relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={buscaMercado}
+                    onChange={(e) => setBuscaMercado(e.target.value)}
+                    placeholder="Buscar jogador ou clube..."
+                    className="w-full rounded-xl border border-white/15 bg-black/50 py-2.5 pl-9 pr-8 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                  />
+                  {buscaMercado && (
+                    <button
+                      type="button"
+                      onClick={() => setBuscaMercado('')}
+                      aria-label="Limpar busca"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={filtroClubeMercado}
+                  onChange={(e) => setFiltroClubeMercado(Number(e.target.value))}
+                  aria-label="Filtrar por clube atual"
+                  className="sm:col-span-5 rounded-xl border border-white/15 bg-black/50 px-3 py-2.5 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+                >
+                  <option value={0}>Todos os clubes</option>
+                  {clubes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="max-h-[380px] overflow-y-auto space-y-1.5 pr-1">
+                {jogadoresMercadoCandidatos.slice(0, 60).map((j) => {
+                  const idClubeAtual = clubesAtuaisJogadores[j.id] ?? j.idClubeInicial;
+                  const clubeAtual = clubesPorId.get(idClubeAtual);
+                  const vendido = jogadoresVendidosSet.has(j.id);
+                  const selecionado = jogadorMercadoSelId === j.id;
+
+                  return (
+                    <button
+                      key={j.id}
+                      type="button"
+                      onClick={() => {
+                        setJogadorMercadoSelId(j.id);
+                        setTipoTransferenciaSel('nacional');
+                        setClubeDestinoSel(0);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
+                        selecionado
+                          ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/45'
+                          : 'border-white/8 bg-black/30 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <PersonAvatar
+                          nome={j.nome}
+                          urlFoto={j.urlFoto}
+                          clube={vendido ? undefined : clubeAtual}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <PosicaoBadge pos={j.posicaoDetalhada ?? j.posicao} />
+                            <span className="truncate text-xs sm:text-sm font-extrabold text-white">
+                              {j.nome}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-bold text-white">
+                            {vendido ? (
+                              <span className="text-amber-300">Vendido (fora do campeonato)</span>
+                            ) : (
+                              clubeAtual?.nome
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-black ${
+                          selecionado
+                            ? 'bg-[#16E57D] text-slate-950'
+                            : 'bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        {selecionado ? 'Selecionado' : 'Escolher'}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {jogadoresMercadoCandidatos.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-slate-400">
+                    Nenhum jogador encontrado.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Coluna direita: Configurar destino */}
+            <div className="lg:col-span-5 rounded-2xl border border-emerald-500/25 bg-slate-900/90 p-4 space-y-4">
+              <div className="text-xs font-black uppercase tracking-wider text-slate-300">
+                2. Definir destino da transferência
+              </div>
+
+              {!jogadorMercadoSelecionado ? (
+                <div className="rounded-2xl border border-dashed border-white/15 bg-black/25 p-8 text-center space-y-2">
+                  <ArrowLeftRight className="h-8 w-8 text-slate-500 mx-auto" />
+                  <div className="text-sm font-black text-slate-200">
+                    Escolha um jogador à esquerda
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Você poderá transferi-lo para outro clube da Série A ou marcá-lo como{' '}
+                    <strong>Vendido</strong>.
+                  </p>
+                </div>
+              ) : (
+                (() => {
+                  const idOrigem =
+                    clubesAtuaisJogadores[jogadorMercadoSelecionado.id] ??
+                    jogadorMercadoSelecionado.idClubeInicial;
+                  const clubeOrigem = clubesPorId.get(idOrigem);
+                  const jaVendido = jogadoresVendidosSet.has(jogadorMercadoSelecionado.id);
+                  const clubesDestinoOpcoes = clubes.filter((c) => jaVendido || c.id !== idOrigem);
+
+                  return (
+                    <div className="space-y-4">
+                      {/* Card do jogador selecionado */}
+                      <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-black/40 p-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PersonAvatar
+                            nome={jogadorMercadoSelecionado.nome}
+                            urlFoto={jogadorMercadoSelecionado.urlFoto}
+                            clube={jaVendido ? undefined : clubeOrigem}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <PosicaoBadge
+                                pos={
+                                  jogadorMercadoSelecionado.posicaoDetalhada ??
+                                  jogadorMercadoSelecionado.posicao
+                                }
+                              />
+                              <span className="truncate text-sm font-black text-white">
+                                {jogadorMercadoSelecionado.nome}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-300">
+                              Clube atual:{' '}
+                              <strong className="text-white">
+                                {jaVendido ? 'Vendido (fora do campeonato)' : clubeOrigem?.nome}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setJogadorMercadoSelId(null)}
+                          aria-label="Limpar seleção"
+                          className="rounded-lg bg-white/10 p-1.5 text-slate-300 hover:bg-white/20"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      {/* Tipo: Nacional ou Vendido */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setTipoTransferenciaSel('nacional')}
+                          className={`rounded-xl border p-3 text-left transition-all ${
+                            tipoTransferenciaSel === 'nacional'
+                              ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/45'
+                              : 'border-white/10 bg-black/35 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-black text-white">
+                            <ArrowLeftRight className="h-3.5 w-3.5 text-[#16E57D]" />
+                            Outro clube
+                          </div>
+                          <p className="mt-1 text-[10px] text-slate-300 leading-snug">
+                            Muda imediatamente para o novo elenco da Série A.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTipoTransferenciaSel('vendido');
+                            setClubeDestinoSel(0);
+                          }}
+                          className={`rounded-xl border p-3 text-left transition-all ${
+                            tipoTransferenciaSel === 'vendido'
+                              ? 'border-amber-400 bg-amber-950/50 ring-1 ring-amber-400/45'
+                              : 'border-white/10 bg-black/35 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-xs font-black text-white">
+                            <PlaneTakeoff className="h-3.5 w-3.5 text-amber-300" />
+                            Vendido
+                          </div>
+                          <p className="mt-1 text-[10px] text-slate-300 leading-snug">
+                            Remove do clube e do campeonato mantendo histórico e foto.
+                          </p>
+                        </button>
+                      </div>
+
+                      {tipoTransferenciaSel === 'nacional' ? (
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="mercado-clube-destino"
+                            className="text-xs font-bold uppercase tracking-wider text-slate-300"
+                          >
+                            Novo clube
+                          </label>
+                          <select
+                            id="mercado-clube-destino"
+                            value={clubeDestinoSel}
+                            onChange={(e) => setClubeDestinoSel(Number(e.target.value))}
+                            className="w-full rounded-xl border border-white/15 bg-black/55 px-3 py-2.5 text-sm font-bold text-white focus:border-emerald-400 focus:outline-none"
+                          >
+                            <option value={0}>Selecione o clube de destino...</option>
+                            {clubesDestinoOpcoes.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.nome}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-amber-400/30 bg-amber-950/30 p-3 text-xs text-amber-100">
+                          <strong>Vendido:</strong> {jogadorMercadoSelecionado.nome} sairá
+                          imediatamente do elenco e do mercado para escalação. A pontuação, a foto e
+                          todo o histórico nas rodadas anteriores permanecem intactos.
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={
+                          salvandoTransferencia ||
+                          (tipoTransferenciaSel === 'nacional' && !clubeDestinoSel)
+                        }
+                        onClick={() => void handleConfirmarTransferencia()}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#16E57D] hover:bg-[#2AF58F] disabled:opacity-45 px-4 py-3 text-xs sm:text-sm font-black text-slate-950 transition-colors"
+                      >
+                        {salvandoTransferencia ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Check className="h-4 w-4" />
+                        )}
+                        {tipoTransferenciaSel === 'vendido'
+                          ? 'Confirmar venda (remover do campeonato)'
+                          : 'Confirmar transferência'}
+                      </button>
+                    </div>
+                  );
+                })()
+              )}
+            </div>
+          </div>
+
+          {/* Lista de transferências registradas (com opção de cancelar) */}
+          <div className="rounded-2xl border border-white/10 bg-slate-900/90 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
+                <ArrowLeftRight className="h-4 w-4 text-amber-300" />
+                Transferências registradas ({transferenciasAtivas.length}{' '}
+                {transferenciasAtivas.length === 1 ? 'ativa' : 'ativas'})
+              </h3>
+              {transferenciasMercado.some((t) => !t.ativo) && (
+                <button
+                  type="button"
+                  onClick={() => setMostrarCanceladasMercado((v) => !v)}
+                  className="rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1 text-xs font-bold text-slate-300"
+                >
+                  {mostrarCanceladasMercado ? 'Ocultar canceladas' : 'Mostrar canceladas'}
+                </button>
+              )}
+            </div>
+
+            {transferenciasMercado.filter((t) => mostrarCanceladasMercado || t.ativo).length ===
+            0 ? (
+              <div className="rounded-xl border border-dashed border-white/10 bg-black/25 p-6 text-center text-xs text-slate-400">
+                Nenhuma transferência registrada ainda. Quando você transferir ou marcar um jogador
+                como vendido, ele aparecerá aqui (e poderá ser cancelado a qualquer momento).
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {transferenciasMercado
+                  .filter((t) => mostrarCanceladasMercado || t.ativo)
+                  .map((tr) => {
+                    const jog = jogadoresPorId.get(tr.idJogador);
+                    const origem =
+                      tr.idClubeOrigem !== null ? clubesPorId.get(tr.idClubeOrigem) : undefined;
+                    const destino =
+                      tr.idClubeDestino !== null ? clubesPorId.get(tr.idClubeDestino) : undefined;
+                    const cancelando = cancelandoTransferenciaId === tr.idTransferencia;
+
+                    return (
+                      <div
+                        key={tr.idTransferencia}
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${
+                          tr.ativo
+                            ? 'border-white/10 bg-black/35'
+                            : 'border-white/5 bg-black/20 opacity-60'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PersonAvatar
+                            nome={jog?.nome ?? `Jogador #${tr.idJogador}`}
+                            urlFoto={jog?.urlFoto ?? null}
+                            clube={tr.ativo && tr.tipo === 'vendido' ? undefined : destino ?? origem}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {jog && <PosicaoBadge pos={jog.posicaoDetalhada ?? jog.posicao} />}
+                              <span className="truncate text-sm font-black text-white">
+                                {jog?.nome ?? `Jogador #${tr.idJogador}`}
+                              </span>
+                              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                                A partir da R{tr.rodadaEfetiva}
+                              </span>
+                              {!tr.ativo && (
+                                <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-black uppercase text-rose-300">
+                                  Cancelada
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                              {origem && (
+                                <span className="inline-flex items-center gap-1 font-bold text-slate-300">
+                                  <ClubBadge clube={origem} size="xs" />
+                                  {origem.nome}
+                                </span>
+                              )}
+                              <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+                              {tr.tipo === 'vendido' ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-0.5 text-[11px] font-black text-amber-200">
+                                  <PlaneTakeoff className="h-3 w-3" />
+                                  Vendido
+                                </span>
+                              ) : (
+                                destino && (
+                                  <span className="inline-flex items-center gap-1 font-extrabold text-emerald-300">
+                                    <ClubBadge clube={destino} size="xs" />
+                                    {destino.nome}
+                                  </span>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {tr.ativo && (
+                          <button
+                            type="button"
+                            disabled={cancelando}
+                            onClick={() => void handleCancelarTransferencia(tr.idTransferencia)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 disabled:opacity-50 px-3 py-2 text-xs font-black text-rose-200 ring-1 ring-rose-400/35 transition-colors"
+                          >
+                            {cancelando ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Undo2 className="h-3.5 w-3.5" />
+                            )}
+                            Cancelar transferência
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

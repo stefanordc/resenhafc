@@ -17,6 +17,8 @@ interface PlayerModalProps {
   jogador?: JogadorCatalogo;
   tecnico?: TecnicoCatalogo;
   clube?: Clube;
+  clubesPorId?: Map<number, Clube>;
+  vendido?: boolean;
   proximoConfronto?: ProximoConfronto;
   precoAtual: number;
   kValorizacao: number;
@@ -36,6 +38,8 @@ export function PlayerModal({
   jogador,
   tecnico,
   clube,
+  clubesPorId,
+  vendido = false,
   proximoConfronto,
   precoAtual,
   kValorizacao,
@@ -63,8 +67,10 @@ export function PlayerModal({
       if (jogador) {
         const res = rod.pontuacoesJogadores[jogador.id];
         if (!res || !res.jogou) return null;
+        const idClubeRod = rod.estatisticasJogadores[jogador.id]?.idClube;
         return {
           rodada: rod.rodada,
+          idClube: idClubeRod,
           pontos: res.total,
           resumo: res.itens.map((i) => `${i.rotulo} x${i.quantidade}`).join(', ') || 'Sem scouts',
         };
@@ -74,6 +80,7 @@ export function PlayerModal({
         if (!res) return null;
         return {
           rodada: rod.rodada,
+          idClube: res.idClube,
           pontos: res.total,
           resumo: [
             `Média ${res.mediaTitulares.toFixed(2).replace('.', ',')}`,
@@ -87,7 +94,10 @@ export function PlayerModal({
       }
       return null;
     })
-    .filter((x): x is { rodada: number; pontos: number; resumo: string } => x !== null);
+    .filter(
+      (x): x is { rodada: number; idClube: number | undefined; pontos: number; resumo: string } =>
+        x !== null
+    );
 
   const maxAbs = Math.max(10, ...serie2026.map((s) => Math.abs(s.pontos)));
   const media2026 =
@@ -116,16 +126,27 @@ export function PlayerModal({
             <PersonAvatar
               nome={entidade.nome}
               urlFoto={entidade.urlFoto}
-              clube={clube}
+              clube={vendido ? undefined : clube}
               size="xl"
             />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <PosicaoBadge pos={jogador ? (jogador.posicaoDetalhada ?? jogador.posicao) : 'TEC'} />
-                <ClubBadge clube={clube} size="xs" />
-                <span className="truncate text-xs font-semibold text-slate-300">
-                  {jogador ? POSICAO_DETALHADA_ROTULO[jogador.posicaoDetalhada ?? jogador.posicao] : 'Técnico'} • {clube?.nome}
-                </span>
+                {vendido ? (
+                  <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-[10px] font-black uppercase text-amber-200 ring-1 ring-amber-400/40">
+                    Vendido (fora do campeonato)
+                  </span>
+                ) : (
+                  <>
+                    <ClubBadge clube={clube} size="xs" />
+                    <span className="truncate text-xs font-semibold text-slate-300">
+                      {jogador
+                        ? POSICAO_DETALHADA_ROTULO[jogador.posicaoDetalhada ?? jogador.posicao]
+                        : 'Técnico'}{' '}
+                      • {clube?.nome}
+                    </span>
+                  </>
+                )}
               </div>
               <h2 className="mt-0.5 truncate text-lg sm:text-xl font-black text-white">
                 {entidade.nome}
@@ -255,22 +276,29 @@ export function PlayerModal({
               </div>
 
               <div className="max-h-40 overflow-y-auto space-y-1">
-                {[...serie2026].reverse().map((s) => (
-                  <div
-                    key={s.rodada}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-white/5 px-3 py-1.5 text-xs"
-                  >
-                    <span className="font-bold text-slate-300 shrink-0">Rodada {s.rodada}</span>
-                    <span className="truncate text-slate-400">{s.resumo}</span>
-                    <span
-                      className={`font-black tabular-nums shrink-0 ${
-                        s.pontos >= 0 ? 'text-emerald-300' : 'text-rose-300'
-                      }`}
+                {[...serie2026].reverse().map((s) => {
+                  const clubeRod =
+                    s.idClube !== undefined && clubesPorId ? clubesPorId.get(s.idClube) : undefined;
+                  return (
+                    <div
+                      key={s.rodada}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-white/5 px-3 py-1.5 text-xs"
                     >
-                      {s.pontos.toFixed(2).replace('.', ',')} pts
-                    </span>
-                  </div>
-                ))}
+                      <span className="flex items-center gap-1.5 font-bold text-slate-300 shrink-0">
+                        <span>Rodada {s.rodada}</span>
+                        {clubeRod && <ClubBadge clube={clubeRod} size="xs" />}
+                      </span>
+                      <span className="truncate text-slate-400">{s.resumo}</span>
+                      <span
+                        className={`font-black tabular-nums shrink-0 ${
+                          s.pontos >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {s.pontos.toFixed(2).replace('.', ',')} pts
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

@@ -2,6 +2,7 @@ import type { JogadorCatalogo, PosicaoDetalhada } from './types';
 
 export type StatusDisponibilidade = 'disponivel' | 'suspenso' | 'lesionado';
 export type StatusIndisponivel = 'suspenso' | 'lesionado';
+export type TipoTransferenciaMercado = 'nacional' | 'vendido';
 
 export interface RegistroIndisponibilidade {
   idJogador: number;
@@ -9,6 +10,68 @@ export interface RegistroIndisponibilidade {
   status: StatusIndisponivel;
   motivo?: string | null;
   atualizadoEm?: string | null;
+}
+
+export interface TransferenciaMercadoRegistro {
+  idTransferencia: string;
+  temporada: number;
+  rodadaEfetiva: number;
+  idJogador: number;
+  idClubeOrigem: number | null;
+  tipo: TipoTransferenciaMercado;
+  idClubeDestino: number | null;
+  ativo: boolean;
+  criadoEm?: string | null;
+  canceladoEm?: string | null;
+}
+
+export interface ResultadoTransferenciasMercado {
+  clubesEfetivosJogadores: Record<number, number>;
+  jogadoresVendidosSet: Set<number>;
+  transferenciaAtivaPorJogador: Record<number, TransferenciaMercadoRegistro>;
+}
+
+/**
+ * Aplica as transferências manuais do Mercado (somente ativas e vigentes até `rodadaAtual`)
+ * sobre o mapa de clubes atuais dos jogadores:
+ * - Transferência nacional: muda o jogador imediatamente para o novo clube a partir de `rodadaEfetiva`,
+ *   preservando integralmente estatísticas, pontos e o clube de origem nos jogos anteriores.
+ * - Vendido (exterior / saiu do campeonato): marca o jogador em `jogadoresVendidosSet` para removê-lo
+ *   do elenco ativo e do mercado de escalação, mantendo foto, histórico e pontuação intactos.
+ * - Cancelar uma transferência (`ativo = false`) reverte automaticamente o jogador para o clube anterior.
+ */
+export function aplicarTransferenciasMercado(params: {
+  clubesBaseJogadores: Record<number, number>;
+  transferencias: TransferenciaMercadoRegistro[];
+  rodadaAtual: number;
+}): ResultadoTransferenciasMercado {
+  const { clubesBaseJogadores, transferencias, rodadaAtual } = params;
+  const clubesEfetivosJogadores: Record<number, number> = { ...clubesBaseJogadores };
+  const jogadoresVendidosSet = new Set<number>();
+  const transferenciaAtivaPorJogador: Record<number, TransferenciaMercadoRegistro> = {};
+
+  const ativasOrdenadas = [...transferencias]
+    .filter((t) => t.ativo && t.rodadaEfetiva <= rodadaAtual)
+    .sort((a, b) => {
+      if (a.rodadaEfetiva !== b.rodadaEfetiva) return a.rodadaEfetiva - b.rodadaEfetiva;
+      return (a.criadoEm ?? '').localeCompare(b.criadoEm ?? '');
+    });
+
+  for (const tr of ativasOrdenadas) {
+    transferenciaAtivaPorJogador[tr.idJogador] = tr;
+    if (tr.tipo === 'vendido') {
+      jogadoresVendidosSet.add(tr.idJogador);
+    } else if (tr.tipo === 'nacional' && tr.idClubeDestino !== null) {
+      jogadoresVendidosSet.delete(tr.idJogador);
+      clubesEfetivosJogadores[tr.idJogador] = tr.idClubeDestino;
+    }
+  }
+
+  return {
+    clubesEfetivosJogadores,
+    jogadoresVendidosSet,
+    transferenciaAtivaPorJogador,
+  };
 }
 
 export interface OpcaoPosicaoEditor {

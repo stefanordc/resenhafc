@@ -58,9 +58,12 @@ import {
 import { BrandMark } from './components/BrandMark';
 import type { FiltroPosicaoMercado } from './components/MarketPanel';
 import type { EdicaoJogador, EdicaoTecnico } from './components/EditorJogadoresTab';
-import type {
-  RegistroIndisponibilidade,
-  StatusDisponibilidade,
+import {
+  aplicarTransferenciasMercado,
+  type RegistroIndisponibilidade,
+  type StatusDisponibilidade,
+  type TipoTransferenciaMercado,
+  type TransferenciaMercadoRegistro,
 } from './engine/editorHelpers';
 import { AuthScreen } from './components/AuthScreen';
 import { RoundSummaryPopupModal } from './components/RoundSummaryPopupModal';
@@ -238,9 +241,12 @@ export function App() {
   const estadoRef = useRef<EstadoJogo | null>(null);
   estadoRef.current = estado;
 
-  // Edições de jogadores e técnicos
+  // Edições de jogadores, técnicos e transferências do mercado
   const [edicoesJogadores, setEdicoesJogadores] = useState<Record<number, EdicaoJogador>>({});
   const [edicoesTecnicos, setEdicoesTecnicos] = useState<Record<number, EdicaoTecnico>>({});
+  const [transferenciasMercado, setTransferenciasMercado] = useState<
+    TransferenciaMercadoRegistro[]
+  >([]);
   const [apiAdminConectada, setApiAdminConectada] = useState(false);
   const [usuariosReaisPorRodada, setUsuariosReaisPorRodada] = useState<Record<number, number[]>>({});
 
@@ -480,9 +486,10 @@ export function App() {
 
   const carregarEdicoesApi = useCallback(async () => {
     try {
-      const [resp, respTec] = await Promise.all([
+      const [resp, respTec, respTransf] = await Promise.all([
         fetch('/api/jogadores/edicoes'),
         fetch('/api/tecnicos/edicoes').catch(() => null),
+        fetch(`/api/mercado/transferencias?temporada=${APP_CONFIG.season.year}`).catch(() => null),
       ]);
       if (!resp.ok) {
         setApiAdminConectada(false);
@@ -503,6 +510,12 @@ export function App() {
             mapaTec[edT.idTecnico] = edT;
           }
         }
+      }
+      if (respTransf && respTransf.ok) {
+        const payloadTr = (await respTransf.json()) as {
+          transferencias?: TransferenciaMercadoRegistro[];
+        };
+        setTransferenciasMercado(payloadTr.transferencias ?? []);
       }
       setEdicoesJogadores(mapa);
       setEdicoesTecnicos(mapaTec);
@@ -549,14 +562,25 @@ export function App() {
             return;
           }
 
-          const [respEd, respTec, progressoDb] = await Promise.all([
+          const [respEd, respTec, respTransf, progressoDb] = await Promise.all([
             fetch('/api/jogadores/edicoes').catch(() => null),
             fetch('/api/tecnicos/edicoes').catch(() => null),
+            fetch(`/api/mercado/transferencias?temporada=${APP_CONFIG.season.year}`).catch(
+              () => null
+            ),
             buscarProgressoBanco(uidAtual).catch(() => null),
           ]);
 
           let apiAtiva = false;
           let dataAtualizado = dataBase;
+
+          if (respTransf && respTransf.ok) {
+            const payloadTr = (await respTransf.json()) as {
+              transferencias?: TransferenciaMercadoRegistro[];
+            };
+            setTransferenciasMercado(payloadTr.transferencias ?? []);
+            apiAtiva = true;
+          }
 
           if (respEd && respEd.ok) {
             const payload = (await respEd.json()) as { edicoes?: EdicaoJogador[] };
@@ -1002,6 +1026,23 @@ export function App() {
     [bootstrap]
   );
 
+  // Aplica transferências manuais do Mercado (nacional e vendido) sem alterar histórico anterior
+  const { clubesEfetivosJogadores, jogadoresVendidosSet } = useMemo(
+    () =>
+      aplicarTransferenciasMercado({
+        clubesBaseJogadores: estado?.clubesAtuaisJogadores ?? {},
+        transferencias: transferenciasMercado,
+        rodadaAtual: rodadaAtualAtiva,
+      }),
+    [estado?.clubesAtuaisJogadores, transferenciasMercado, rodadaAtualAtiva]
+  );
+
+  // Jogadores ativos no campeonato (exclui vendidos do mercado de escalação, mantendo foto e histórico)
+  const jogadoresAtivosMercado = useMemo(
+    () => (bootstrap?.jogadores ?? []).filter((j) => !jogadoresVendidosSet.has(j.id)),
+    [bootstrap, jogadoresVendidosSet]
+  );
+
   // Entidades com preço e clube atuais para validação
   const jogadoresMercadoMap = useMemo(() => {
     const map = new Map<number, EntidadeMercadoResumo>();
@@ -1010,12 +1051,12 @@ export function App() {
       map.set(j.id, {
         id: j.id,
         posicao: j.posicao,
-        idClube: estado.clubesAtuaisJogadores[j.id] ?? j.idClubeInicial,
+        idClube: clubesEfetivosJogadores[j.id] ?? j.idClubeInicial,
         precoAtual: estado.precosJogadores[j.id] ?? j.precoInicial,
       });
     }
     return map;
-  }, [bootstrap, estado]);
+  }, [bootstrap, estado, clubesEfetivosJogadores]);
 
   const tecnicosMercadoMap = useMemo(() => {
     const map = new Map<number, EntidadeMercadoResumo>();
@@ -1108,6 +1149,13 @@ export function App() {
     );
     const errosIndisp: string[] = [];
     for (const idTit of estado.escalacaoAtual.titulares) {
+      if (jogadoresVendidosSet.has(idTit)) {
+        const nomeJog = jogadoresPorId.get(idTit)?.nome ?? 'Jogador';
+        errosIndisp.push(
+          `${nomeJog} foi vendido e não participa mais do campeonato. Substitua-o antes de confirmar.`
+        );
+        continue;
+      }
       const reg = indisponiveisRodadaAtual[idTit];
       if (reg) {
         const nomeJog = jogadoresPorId.get(idTit)?.nome ?? 'Jogador';
@@ -1118,6 +1166,13 @@ export function App() {
     }
     for (const idRes of Object.values(estado.escalacaoAtual.reservas)) {
       if (typeof idRes !== 'number') continue;
+      if (jogadoresVendidosSet.has(idRes)) {
+        const nomeJog = jogadoresPorId.get(idRes)?.nome ?? 'Reserva';
+        errosIndisp.push(
+          `Reserva ${nomeJog} foi vendido e saiu do campeonato. Troque ou remova este reserva.`
+        );
+        continue;
+      }
       const reg = indisponiveisRodadaAtual[idRes];
       if (reg) {
         const nomeJog = jogadoresPorId.get(idRes)?.nome ?? 'Reserva';
@@ -1148,6 +1203,7 @@ export function App() {
     jogadoresMercadoMap,
     tecnicosMercadoMap,
     indisponiveisRodadaAtual,
+    jogadoresVendidosSet,
     jogadoresPorId,
     tecnicosPorId,
     rodadaAtualAtiva,
@@ -1179,6 +1235,14 @@ export function App() {
       if (!estado || !bootstrap) return;
       const jog = jogadoresPorId.get(idJogador);
       if (!jog) return;
+
+      if (jogadoresVendidosSet.has(idJogador)) {
+        mostrarToast(
+          `${jog.nome} foi vendido e não participa mais do campeonato.`,
+          'erro'
+        );
+        return;
+      }
 
       const regIndisp = indisponiveisRodadaAtual[idJogador];
       if (regIndisp) {
@@ -1240,10 +1304,10 @@ export function App() {
         return;
       }
 
-      // Verifica limite de 5 do mesmo clube (titulares + técnico)
-      const idClube = estado.clubesAtuaisJogadores[idJogador] ?? jog.idClubeInicial;
+      // Verifica limite de 5 do mesmo clube (titulares + técnico) usando clubes efetivos
+      const idClube = clubesEfetivosJogadores[idJogador] ?? jog.idClubeInicial;
       let qtdClube = esc.titulares.filter(
-        (id) => (estado.clubesAtuaisJogadores[id] ?? jogadoresPorId.get(id)?.idClubeInicial) === idClube
+        (id) => (clubesEfetivosJogadores[id] ?? jogadoresPorId.get(id)?.idClubeInicial) === idClube
       ).length;
       if (
         esc.idTecnico !== null &&
@@ -1303,6 +1367,8 @@ export function App() {
       posicaoPorJogador,
       mostrarToast,
       indisponiveisRodadaAtual,
+      clubesEfetivosJogadores,
+      jogadoresVendidosSet,
     ]
   );
 
@@ -1498,10 +1564,15 @@ export function App() {
       if (faltamNaPos === 0) continue;
 
       const candidatos = bootstrap.jogadores
-        .filter((j) => j.posicao === pos && !indisponiveisRodadaAtual[j.id])
+        .filter(
+          (j) =>
+            j.posicao === pos &&
+            !indisponiveisRodadaAtual[j.id] &&
+            !jogadoresVendidosSet.has(j.id)
+        )
         .map((j) => ({
           id: j.id,
-          idClube: estado.clubesAtuaisJogadores[j.id] ?? j.idClubeInicial,
+          idClube: clubesEfetivosJogadores[j.id] ?? j.idClubeInicial,
           preco: estado.precosJogadores[j.id] ?? j.precoInicial,
         }))
         .sort((a, b) => b.preco - a.preco);
@@ -1586,6 +1657,7 @@ export function App() {
             j.posicao === pos &&
             !titulares.includes(j.id) &&
             !indisponiveisRodadaAtual[j.id] &&
+            !jogadoresVendidosSet.has(j.id) &&
             (estado.precosJogadores[j.id] ?? j.precoInicial) <= menorTit + 0.001
         )
         .sort(
@@ -1639,6 +1711,8 @@ export function App() {
     tecnicosAtivosRodada,
     posicaoPorJogador,
     indisponiveisRodadaAtual,
+    clubesEfetivosJogadores,
+    jogadoresVendidosSet,
     mostrarToast,
   ]);
 
@@ -2267,6 +2341,101 @@ export function App() {
     [edicoesJogadores, edicoesTecnicos, ehAdmin, usuarioLogado?.email, mostrarToast]
   );
 
+  const handleCriarTransferenciaMercado = useCallback(
+    async (params: {
+      idJogador: number;
+      rodadaEfetiva: number;
+      idClubeOrigem: number | null;
+      tipo: TipoTransferenciaMercado;
+      idClubeDestino: number | null;
+    }): Promise<{ ok: boolean; erro?: string }> => {
+      if (!ehAdmin) {
+        mostrarToast('Acesso restrito ao administrador.', 'erro');
+        return { ok: false, erro: 'Acesso restrito.' };
+      }
+      try {
+        const resp = await fetch('/api/mercado/transferencias', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': usuarioLogado?.email ?? '',
+          },
+          body: JSON.stringify({
+            temporada: APP_CONFIG.season.year,
+            ...params,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          transferencias?: TransferenciaMercadoRegistro[];
+          detail?: string;
+        };
+        if (!resp.ok) {
+          const msg = data.detail ?? 'Não foi possível registrar a transferência.';
+          mostrarToast(msg, 'erro');
+          return { ok: false, erro: msg };
+        }
+        setTransferenciasMercado(data.transferencias ?? []);
+        setApiAdminConectada(true);
+        const nomeJog = jogadoresPorId.get(params.idJogador)?.nome ?? 'Jogador';
+        const nomeDest =
+          params.tipo === 'vendido'
+            ? 'Vendido (fora do campeonato)'
+            : clubesPorId.get(params.idClubeDestino ?? 0)?.nome ?? 'novo clube';
+        mostrarToast(
+          params.tipo === 'vendido'
+            ? `${nomeJog} marcado como Vendido e removido do campeonato!`
+            : `${nomeJog} transferido para ${nomeDest}!`
+        );
+        return { ok: true };
+      } catch {
+        mostrarToast('Não foi possível salvar a transferência no momento.', 'erro');
+        setApiAdminConectada(false);
+        return { ok: false, erro: 'Sem conexão no momento.' };
+      }
+    },
+    [ehAdmin, usuarioLogado?.email, jogadoresPorId, clubesPorId, mostrarToast]
+  );
+
+  const handleCancelarTransferenciaMercado = useCallback(
+    async (idTransferencia: string): Promise<{ ok: boolean; erro?: string }> => {
+      if (!ehAdmin) {
+        mostrarToast('Acesso restrito ao administrador.', 'erro');
+        return { ok: false, erro: 'Acesso restrito.' };
+      }
+      try {
+        const resp = await fetch(
+          `/api/mercado/transferencias/${encodeURIComponent(idTransferencia)}?temporada=${APP_CONFIG.season.year}`,
+          {
+            method: 'DELETE',
+            headers: {
+              'X-User-Email': usuarioLogado?.email ?? '',
+            },
+          }
+        );
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          transferencias?: TransferenciaMercadoRegistro[];
+          detail?: string;
+        };
+        if (!resp.ok) {
+          const msg = data.detail ?? 'Não foi possível cancelar a transferência.';
+          mostrarToast(msg, 'erro');
+          return { ok: false, erro: msg };
+        }
+        setTransferenciasMercado(data.transferencias ?? []);
+        setApiAdminConectada(true);
+        mostrarToast('Transferência cancelada! Jogador devolvido ao clube anterior.');
+        return { ok: true };
+      } catch {
+        mostrarToast('Não foi possível cancelar a transferência no momento.', 'erro');
+        setApiAdminConectada(false);
+        return { ok: false, erro: 'Sem conexão no momento.' };
+      }
+    },
+    [ehAdmin, usuarioLogado?.email, mostrarToast]
+  );
+
   // Tela de login/cadastro abre INSTANTANEAMENTE sem esperar bootstrap ou API
   if (!usuarioLogado) {
     return (
@@ -2486,7 +2655,7 @@ export function App() {
               clubesPorId={clubesPorId}
               jogadoresPorId={jogadoresPorId}
               tecnicosPorId={tecnicosPorId}
-              clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+              clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
               precosJogadores={estado.precosJogadores}
               ultimasVariacoesJogadores={estado.ultimasVariacoesJogadores}
@@ -2565,7 +2734,7 @@ export function App() {
                       tecnicosPorId={tecnicosPorId}
                       precosJogadores={estado.precosJogadores}
                       precosTecnicos={estado.precosTecnicos}
-                      clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+                      clubesAtuaisJogadores={clubesEfetivosJogadores}
                       clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
                       indisponiveisPorJogador={indisponiveisRodadaAtual}
                       onMudarFormacao={handleMudarFormacao}
@@ -2599,13 +2768,13 @@ export function App() {
                       clubes={bootstrap.clubes}
                       clubesPorId={clubesPorId}
                       proximosConfrontos={proximosConfrontos}
-                      jogadores={bootstrap.jogadores}
+                      jogadores={jogadoresAtivosMercado}
                       tecnicos={tecnicosAtivosRodada}
                       precosJogadores={estado.precosJogadores}
                       precosTecnicos={estado.precosTecnicos}
                       ultimasVariacoesJogadores={estado.ultimasVariacoesJogadores}
                       ultimasVariacoesTecnicos={estado.ultimasVariacoesTecnicos}
-                      clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+                      clubesAtuaisJogadores={clubesEfetivosJogadores}
                       clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
                       mediasReveladasJogadores={mediasReveladasJogadores}
                       mediasReveladasTecnicos={mediasReveladasTecnicos}
@@ -2638,13 +2807,13 @@ export function App() {
               clubes={bootstrap.clubes}
               clubesPorId={clubesPorId}
               proximosConfrontos={proximosConfrontos}
-              jogadores={bootstrap.jogadores}
+              jogadores={jogadoresAtivosMercado}
               tecnicos={tecnicosAtivosRodada}
               precosJogadores={estado.precosJogadores}
               precosTecnicos={estado.precosTecnicos}
               ultimasVariacoesJogadores={estado.ultimasVariacoesJogadores}
               ultimasVariacoesTecnicos={estado.ultimasVariacoesTecnicos}
-              clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+              clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
               mediasReveladasJogadores={mediasReveladasJogadores}
               mediasReveladasTecnicos={mediasReveladasTecnicos}
@@ -2729,7 +2898,7 @@ export function App() {
               clubesPorId={clubesPorId}
               jogadoresPorId={jogadoresPorId}
               tecnicosPorId={tecnicosPorId}
-              clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+              clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
               precosJogadores={estado.precosJogadores}
               precosTecnicos={estado.precosTecnicos}
@@ -2757,7 +2926,7 @@ export function App() {
               clubesPorId={clubesPorId}
               jogadoresPorId={jogadoresPorId}
               tecnicosPorId={tecnicosPorId}
-              clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+              clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
               onIrParaEscalacao={() => {
                 setAba('escalacao');
@@ -2776,8 +2945,10 @@ export function App() {
               tecnicos={bootstrap.tecnicos}
               clubes={bootstrap.clubes}
               clubesPorId={clubesPorId}
-              clubesAtuaisJogadores={estado.clubesAtuaisJogadores}
+              clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
+              jogadoresVendidosSet={jogadoresVendidosSet}
+              transferenciasMercado={transferenciasMercado}
               edicoesSalvas={edicoesJogadores}
               edicoesTecnicosSalvas={edicoesTecnicos}
               rodadaAtual={rodadaAtualAtiva}
@@ -2787,6 +2958,8 @@ export function App() {
               apiConectada={apiAdminConectada}
               onTrocarRodadaDisponibilidade={setRodadaDisponibilidadeEditor}
               onAtualizarDisponibilidade={handleAtualizarDisponibilidade}
+              onCriarTransferenciaMercado={handleCriarTransferenciaMercado}
+              onCancelarTransferenciaMercado={handleCancelarTransferenciaMercado}
               onSalvarEdicao={handleSalvarEdicaoJogador}
               onSalvarEdicaoTecnico={handleSalvarEdicaoTecnico}
               onSalvarPosicaoEmMassa={handleSalvarPosicaoEmMassa}
@@ -2872,7 +3045,7 @@ export function App() {
               clube={
                 fichaJog
                   ? clubesPorId.get(
-                      estado.clubesAtuaisJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
+                      clubesEfetivosJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
                     )
                   : fichaTec
                     ? clubesPorId.get(
@@ -2880,10 +3053,12 @@ export function App() {
                       )
                     : undefined
               }
+              clubesPorId={clubesPorId}
+              vendido={fichaJog ? jogadoresVendidosSet.has(fichaJog.id) : false}
               proximoConfronto={
-                fichaJog
+                fichaJog && !jogadoresVendidosSet.has(fichaJog.id)
                   ? proximosConfrontos.get(
-                      estado.clubesAtuaisJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
+                      clubesEfetivosJogadores[fichaJog.id] ?? fichaJog.idClubeInicial
                     )
                   : fichaTec
                     ? proximosConfrontos.get(

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_CONFIG } from '../config/appConfig';
 import {
+  aplicarTransferenciasMercado,
   distribuirDefensoresNosSlots,
   normalizarTextoBusca,
   ordenarOpcoesPorSugestao,
@@ -1702,5 +1703,81 @@ describe('Privacidade de escalação adversária e ligas públicas vs. privadas'
 
     const visiveis = filtrarLigasPublicasVisiveis(ligas, 'visitante');
     expect(visiveis.map((l) => l.ligaId)).toEqual(['pub1']);
+  });
+});
+
+describe('Mercado de Transferências no Editor (nacional, vendido e cancelamento)', () => {
+  it('transfere jogador nacionalmente a partir da rodada efetiva, suporta venda e reverte ao cancelar', () => {
+    const baseClubes = { 10: 1, 20: 2 }; // Jogador 10 no Atlético (1), Jogador 20 no Flamengo (2)
+
+    // Transferência nacional do jogador 10 (1 -> 3 Fluminense) na Rodada 6
+    const trNacional = {
+      idTransferencia: 'tr_1',
+      temporada: 2026,
+      rodadaEfetiva: 6,
+      idJogador: 10,
+      idClubeOrigem: 1,
+      tipo: 'nacional' as const,
+      idClubeDestino: 3,
+      ativo: true,
+      criadoEm: '2026-12-25T10:00:00',
+    };
+
+    // Antes da rodada 6 (rodadas anteriores mantêm o clube de origem!)
+    const antesR6 = aplicarTransferenciasMercado({
+      clubesBaseJogadores: baseClubes,
+      transferencias: [trNacional],
+      rodadaAtual: 5,
+    });
+    expect(antesR6.clubesEfetivosJogadores[10]).toBe(1);
+    expect(antesR6.jogadoresVendidosSet.has(10)).toBe(false);
+
+    // A partir da rodada 6, muda imediatamente para o Fluminense (3)
+    const naR6 = aplicarTransferenciasMercado({
+      clubesBaseJogadores: baseClubes,
+      transferencias: [trNacional],
+      rodadaAtual: 6,
+    });
+    expect(naR6.clubesEfetivosJogadores[10]).toBe(3);
+    expect(naR6.jogadoresVendidosSet.has(10)).toBe(false);
+
+    // Venda do jogador 20 para o exterior na rodada 6 -> marcado como vendido
+    const trVendido = {
+      idTransferencia: 'tr_2',
+      temporada: 2026,
+      rodadaEfetiva: 6,
+      idJogador: 20,
+      idClubeOrigem: 2,
+      tipo: 'vendido' as const,
+      idClubeDestino: null,
+      ativo: true,
+      criadoEm: '2026-12-25T11:00:00',
+    };
+    const comVenda = aplicarTransferenciasMercado({
+      clubesBaseJogadores: baseClubes,
+      transferencias: [trNacional, trVendido],
+      rodadaAtual: 6,
+    });
+    expect(comVenda.jogadoresVendidosSet.has(20)).toBe(true);
+    expect(comVenda.clubesEfetivosJogadores[10]).toBe(3);
+
+    // Cancelamento da transferência (exame médico reprovado!) -> reverte imediatamente
+    const aposCancelar = aplicarTransferenciasMercado({
+      clubesBaseJogadores: baseClubes,
+      transferencias: [
+        { ...trNacional, ativo: false },
+        { ...trVendido, ativo: false },
+      ],
+      rodadaAtual: 6,
+    });
+    expect(aposCancelar.clubesEfetivosJogadores[10]).toBe(1);
+    expect(aposCancelar.jogadoresVendidosSet.has(20)).toBe(false);
+
+    // Rota /editar/mercado
+    expect(parsearRota('/editar/mercado')).toMatchObject({
+      aba: 'editar',
+      subAbaEditor: 'mercado',
+    });
+    expect(construirCaminhoAba('editar', { subAbaEditor: 'mercado' })).toBe('/editar/mercado');
   });
 });

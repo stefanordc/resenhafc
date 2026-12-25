@@ -10,7 +10,7 @@ export type AbaPrincipalId =
   | 'editar'
   | 'regras';
 
-export type SubAbaEditorRota = 'disponibilidade' | 'jogador_posicao';
+export type SubAbaEditorRota = 'disponibilidade' | 'jogador_posicao' | 'mercado';
 export type SubAbaEstatisticasRota = 'meu_time' | 'jogadores' | 'tecnicos';
 export type FiltroLigasRota =
   | 'TODAS'
@@ -151,7 +151,12 @@ export function parsearRota(pathname: string): RotaInterpretada {
   if (seg0 === 'editar') {
     return {
       aba: 'editar',
-      subAbaEditor: seg1 === 'jogadores' ? 'jogador_posicao' : 'disponibilidade',
+      subAbaEditor:
+        seg1 === 'jogadores'
+          ? 'jogador_posicao'
+          : seg1 === 'mercado'
+            ? 'mercado'
+            : 'disponibilidade',
     };
   }
   if (seg0 === 'regras') {
@@ -194,7 +199,9 @@ export function construirCaminhoAba(
     case 'editar':
       return opcoes?.subAbaEditor === 'jogador_posicao'
         ? '/editar/jogadores'
-        : '/editar/disponibilidade';
+        : opcoes?.subAbaEditor === 'mercado'
+          ? '/editar/mercado'
+          : '/editar/disponibilidade';
     case 'regras':
       return '/regras';
   }

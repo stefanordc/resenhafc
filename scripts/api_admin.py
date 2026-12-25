@@ -204,6 +204,18 @@ def _garantir_schema(con: duckdb.DuckDBPyConnection) -> None:
             respondido_em TIMESTAMP,
             PRIMARY KEY (liga_id, usuario_id)
         );
+        CREATE TABLE IF NOT EXISTS resenha_fc_mercado_transferencias (
+            id_transferencia VARCHAR PRIMARY KEY,
+            temporada INTEGER NOT NULL,
+            rodada_efetiva INTEGER NOT NULL,
+            id_jogador BIGINT NOT NULL,
+            id_clube_origem BIGINT,
+            tipo VARCHAR NOT NULL,
+            id_clube_destino BIGINT,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            criado_em TIMESTAMP,
+            cancelado_em TIMESTAMP
+        );
         """
     )
 
@@ -1973,6 +1985,18 @@ class ApurarRodadaGlobalBody(BaseModel):
     catalogoTecnicos: list[dict[str, Any]]
 
 
+class CriarTransferenciaMercadoBody(BaseModel):
+    idJogador: int = Field(..., ge=1)
+    temporada: int = Field(default=2026, ge=2020, le=2035)
+    rodadaEfetiva: int = Field(..., ge=1, le=38)
+    idClubeOrigem: int | None = Field(default=None)
+    tipo: str = Field(..., min_length=6, max_length=12)  # 'nacional' | 'vendido'
+    idClubeDestino: int | None = Field(default=None)
+
+
+TIPOS_TRANSFERENCIA_MERCADO = {"nacional", "vendido"}
+
+
 VISIBILIDADES_LIGA_VALIDAS = {"publica", "privada"}
 FECHAMENTO_MERCADO_ANTES_MINUTOS = 60
 TAXA_VALORIZACAO = 0.15
@@ -3433,6 +3457,164 @@ def apurar_rodada_todos_usuarios(
         "totalApurados": len(apurados),
         "apurados": apurados,
     }
+
+
+# ==================== MERCADO DE TRANSFERÊNCIAS (TABELA ISOLADA RESENHA FC) ====================
+
+
+def _listar_transferencias_mercado_db(
+    con: duckdb.DuckDBPyConnection, temporada: int = 2026
+) -> list[dict[str, Any]]:
+    rows = con.execute(
+        """
+        SELECT
+            id_transferencia,
+            temporada,
+            rodada_efetiva,
+            id_jogador,
+            id_clube_origem,
+            tipo,
+            id_clube_destino,
+            ativo,
+            CAST(criado_em AS VARCHAR),
+            CAST(cancelado_em AS VARCHAR)
+        FROM resenha_fc_mercado_transferencias
+        WHERE temporada = ?
+        ORDER BY criado_em DESC, id_transferencia DESC
+        """,
+        [int(temporada)],
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "idTransferencia": str(r[0]),
+                "temporada": int(r[1]),
+                "rodadaEfetiva": int(r[2]),
+                "idJogador": int(r[3]),
+                "idClubeOrigem": int(r[4]) if r[4] is not None else None,
+                "tipo": str(r[5]),
+                "idClubeDestino": int(r[6]) if r[6] is not None else None,
+                "ativo": bool(r[7]),
+                "criadoEm": str(r[8]) if r[8] else None,
+                "canceladoEm": str(r[9]) if r[9] else None,
+            }
+        )
+    return out
+
+
+@app.get("/api/mercado/transferencias")
+def listar_transferencias_mercado(
+    temporada: int = Query(default=2026, ge=2020, le=2035),
+) -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        itens = _listar_transferencias_mercado_db(con, temporada)
+    return {"ok": True, "temporada": int(temporada), "transferencias": itens}
+
+
+@app.post("/api/mercado/transferencias")
+def criar_transferencia_mercado(
+    body: CriarTransferenciaMercadoBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode registrar transferências.",
+        )
+
+    tipo = body.tipo.strip().lower()
+    if tipo not in TIPOS_TRANSFERENCIA_MERCADO:
+        raise HTTPException(
+            status_code=400,
+            detail="Tipo de transferência inválido. Escolha 'nacional' ou 'vendido'.",
+        )
+
+    destino = int(body.idClubeDestino) if body.idClubeDestino is not None else None
+    origem = int(body.idClubeOrigem) if body.idClubeOrigem is not None else None
+
+    if tipo == "nacional":
+        if destino is None or destino <= 0:
+            raise HTTPException(
+                status_code=400, detail="Selecione o clube de destino da transferência."
+            )
+        if origem is not None and destino == origem:
+            raise HTTPException(
+                status_code=400,
+                detail="O clube de destino deve ser diferente do clube atual do jogador.",
+            )
+    else:
+        destino = None
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    id_tr = f"tr_{secrets.token_hex(6)}"
+
+    with _LOCK:
+        con = get_con()
+        con.execute(
+            """
+            INSERT INTO resenha_fc_mercado_transferencias (
+                id_transferencia, temporada, rodada_efetiva, id_jogador,
+                id_clube_origem, tipo, id_clube_destino, ativo, criado_em, cancelado_em
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, TRUE, ?, NULL)
+            """,
+            [
+                id_tr,
+                int(body.temporada),
+                int(body.rodadaEfetiva),
+                int(body.idJogador),
+                origem,
+                tipo,
+                destino,
+                agora,
+            ],
+        )
+        itens = _listar_transferencias_mercado_db(con, body.temporada)
+
+    criada = next((x for x in itens if x["idTransferencia"] == id_tr), None)
+    return {
+        "ok": True,
+        "transferencia": criada,
+        "transferencias": itens,
+    }
+
+
+@app.delete("/api/mercado/transferencias/{id_transferencia}")
+def cancelar_transferencia_mercado(
+    id_transferencia: str,
+    temporada: int = Query(default=2026, ge=2020, le=2035),
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    """Cancela uma transferência (ex.: exame médico reprovado), revertendo o jogador imediatamente."""
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode cancelar transferências.",
+        )
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    with _LOCK:
+        con = get_con()
+        existe = con.execute(
+            "SELECT ativo FROM resenha_fc_mercado_transferencias WHERE id_transferencia = ?",
+            [id_transferencia],
+        ).fetchone()
+        if not existe:
+            raise HTTPException(status_code=404, detail="Transferência não encontrada.")
+
+        con.execute(
+            """
+            UPDATE resenha_fc_mercado_transferencias
+            SET ativo = FALSE, cancelado_em = ?
+            WHERE id_transferencia = ?
+            """,
+            [agora, id_transferencia],
+        )
+        itens = _listar_transferencias_mercado_db(con, temporada)
+
+    return {"ok": True, "idTransferencia": id_transferencia, "transferencias": itens}
 
 
 if __name__ == "__main__":
