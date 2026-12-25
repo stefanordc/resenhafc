@@ -10,7 +10,12 @@ export type AbaPrincipalId =
   | 'editar'
   | 'regras';
 
-export type SubAbaEditorRota = 'disponibilidade' | 'jogador_posicao' | 'mercado';
+export type SubAbaEditorRota =
+  | 'disponibilidade'
+  | 'jogador_posicao'
+  | 'mercado'
+  | 'sumula'
+  | 'calendario';
 export type SubAbaEstatisticasRota = 'meu_time' | 'jogadores' | 'tecnicos';
 export type FiltroLigasRota =
   | 'TODAS'
@@ -149,14 +154,16 @@ export function parsearRota(pathname: string): RotaInterpretada {
     };
   }
   if (seg0 === 'editar') {
+    const mapaSub: Record<string, SubAbaEditorRota> = {
+      disponibilidade: 'disponibilidade',
+      jogadores: 'jogador_posicao',
+      mercado: 'mercado',
+      sumula: 'sumula',
+      calendario: 'calendario',
+    };
     return {
       aba: 'editar',
-      subAbaEditor:
-        seg1 === 'jogadores'
-          ? 'jogador_posicao'
-          : seg1 === 'mercado'
-            ? 'mercado'
-            : 'disponibilidade',
+      subAbaEditor: mapaSub[seg1] ?? 'disponibilidade',
     };
   }
   if (seg0 === 'regras') {
@@ -196,12 +203,17 @@ export function construirCaminhoAba(
       const slug = SUBABA_ESTAT_PARA_SLUG[opcoes?.subAbaEstatisticas ?? 'meu_time'];
       return `/estatisticas/${slug}`;
     }
-    case 'editar':
-      return opcoes?.subAbaEditor === 'jogador_posicao'
-        ? '/editar/jogadores'
-        : opcoes?.subAbaEditor === 'mercado'
-          ? '/editar/mercado'
-          : '/editar/disponibilidade';
+    case 'editar': {
+      const mapaSlug: Record<SubAbaEditorRota, string> = {
+        disponibilidade: 'disponibilidade',
+        jogador_posicao: 'jogadores',
+        mercado: 'mercado',
+        sumula: 'sumula',
+        calendario: 'calendario',
+      };
+      const slug = mapaSlug[opcoes?.subAbaEditor ?? 'disponibilidade'];
+      return `/editar/${slug}`;
+    }
     case 'regras':
       return '/regras';
   }

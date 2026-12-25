@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { APP_CONFIG } from '../config/appConfig';
 import {
   aplicarTransferenciasMercado,
+  calcularClubesRemovidosDaRodada,
+  calcularSuspensoesAutomaticasSumula,
   distribuirDefensoresNosSlots,
   normalizarTextoBusca,
   ordenarOpcoesPorSugestao,
@@ -1779,5 +1781,99 @@ describe('Mercado de Transferências no Editor (nacional, vendido e cancelamento
       subAbaEditor: 'mercado',
     });
     expect(construirCaminhoAba('editar', { subAbaEditor: 'mercado' })).toBe('/editar/mercado');
+  });
+});
+
+describe('Súmula (suspensão automática por cartões) e Calendário (jogos válidos da rodada)', () => {
+  it('suspende automaticamente por 1 rodada quem soma 3 amarelos, 2 amarelos no jogo ou 1 vermelho', () => {
+    const sumulas = [
+      {
+        idRegistro: '2026_r01_j1',
+        temporada: 2026,
+        rodada: 1,
+        idJogo: 1,
+        golsMandante: 1,
+        golsVisitante: 0,
+        gols: [{ idJogador: 10, idClube: 1, quantidade: 1 }],
+        cartoes: [{ idJogador: 10, idClube: 1, tipo: 'amarelo' as const }],
+      },
+      {
+        idRegistro: '2026_r02_j2',
+        temporada: 2026,
+        rodada: 2,
+        idJogo: 2,
+        golsMandante: 0,
+        golsVisitante: 0,
+        gols: [],
+        cartoes: [{ idJogador: 10, idClube: 1, tipo: 'amarelo' as const }],
+      },
+      {
+        idRegistro: '2026_r03_j3',
+        temporada: 2026,
+        rodada: 3,
+        idJogo: 3,
+        golsMandante: 2,
+        golsVisitante: 1,
+        gols: [],
+        cartoes: [
+          { idJogador: 10, idClube: 1, tipo: 'amarelo' as const }, // 3º amarelo acumulado!
+          { idJogador: 20, idClube: 2, tipo: 'vermelho' as const }, // 1 vermelho direto!
+          { idJogador: 30, idClube: 2, tipo: 'amarelo' as const }, // 1º amarelo no mesmo jogo
+          { idJogador: 30, idClube: 2, tipo: 'amarelo' as const }, // 2º amarelo no mesmo jogo -> suspenso!
+        ],
+      },
+    ];
+
+    // Rodada 2: jogador 10 tem apenas 2 amarelos -> ninguém suspenso ainda
+    const aposR2 = calcularSuspensoesAutomaticasSumula({ sumulas, rodadaAlvo: 2 });
+    expect(aposR2.suspensosProximaRodada).toEqual([]);
+    expect(aposR2.amarelosPorJogador[10]).toBe(2);
+
+    // Rodada 3: jogadores 10 (3º CA), 20 (CV) e 30 (2 CA no jogo) suspensos APENAS para a Rodada 4
+    const aposR3 = calcularSuspensoesAutomaticasSumula({ sumulas, rodadaAlvo: 3 });
+    expect(aposR3.suspensosProximaRodada.map((s) => s.idJogador).sort((a, b) => a - b)).toEqual([
+      10, 20, 30,
+    ]);
+    for (const s of aposR3.suspensosProximaRodada) {
+      expect(s.rodada).toBe(4);
+    }
+
+    // Rodada 4 sem novos cartões: suspensão NÃO se estende para a Rodada 5 (vale apenas 1 rodada!)
+    const aposR4 = calcularSuspensoesAutomaticasSumula({ sumulas, rodadaAlvo: 4 });
+    expect(aposR4.suspensosProximaRodada).toEqual([]);
+  });
+
+  it('remove o jogo e os clubes da rodada quando desmarcado no Calendário e suporta rotas /editar/sumula e /editar/calendario', () => {
+    const agenda = [
+      { idJogo: 101, rodada: 5, data: '2026-05-01', hora: '19:00', estadio: 'Estádio A', idMandante: 1, idVisitante: 2 },
+      { idJogo: 102, rodada: 5, data: '2026-05-01', hora: '21:00', estadio: 'Estádio B', idMandante: 3, idVisitante: 4 },
+      { idJogo: 201, rodada: 6, data: '2026-05-08', hora: '19:00', estadio: 'Estádio C', idMandante: 1, idVisitante: 3 },
+    ];
+    const jogosDesmarcados = [{ rodada: 5, idJogo: 101 }];
+
+    // Na Rodada 5: jogo 101 e clubes 1 e 2 ficam fora; clubes 3 e 4 continuam válidos
+    const r5 = calcularClubesRemovidosDaRodada({ agenda, jogosDesmarcados, rodada: 5 });
+    expect(r5.jogosDesmarcadosRodadaSet.has(101)).toBe(true);
+    expect(r5.jogosDesmarcadosRodadaSet.has(102)).toBe(false);
+    expect(r5.clubesRemovidosSet.has(1)).toBe(true);
+    expect(r5.clubesRemovidosSet.has(2)).toBe(true);
+    expect(r5.clubesRemovidosSet.has(3)).toBe(false);
+    expect(r5.clubesRemovidosSet.has(4)).toBe(false);
+
+    // Na Rodada 6: nenhum clube removido
+    const r6 = calcularClubesRemovidosDaRodada({ agenda, jogosDesmarcados, rodada: 6 });
+    expect(r6.clubesRemovidosSet.size).toBe(0);
+
+    // Rotas das novas abas
+    expect(parsearRota('/editar/sumula')).toMatchObject({
+      aba: 'editar',
+      subAbaEditor: 'sumula',
+    });
+    expect(construirCaminhoAba('editar', { subAbaEditor: 'sumula' })).toBe('/editar/sumula');
+    expect(parsearRota('/editar/calendario')).toMatchObject({
+      aba: 'editar',
+      subAbaEditor: 'calendario',
+    });
+    expect(construirCaminhoAba('editar', { subAbaEditor: 'calendario' })).toBe('/editar/calendario');
   });
 });

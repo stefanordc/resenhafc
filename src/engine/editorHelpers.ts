@@ -74,6 +74,150 @@ export function aplicarTransferenciasMercado(params: {
   };
 }
 
+export type TipoCartaoSumula = 'amarelo' | 'vermelho';
+
+export interface GolSumulaRegistro {
+  idJogador: number;
+  idClube: number;
+  quantidade: number;
+}
+
+export interface CartaoSumulaRegistro {
+  idJogador: number;
+  idClube: number;
+  tipo: TipoCartaoSumula;
+}
+
+export interface SumulaJogoRegistro {
+  idRegistro: string;
+  temporada: number;
+  rodada: number;
+  idJogo: number;
+  golsMandante: number | null;
+  golsVisitante: number | null;
+  gols: GolSumulaRegistro[];
+  cartoes: CartaoSumulaRegistro[];
+  atualizadoEm?: string | null;
+}
+
+export interface SuspensaoAutomaticaItem {
+  idJogador: number;
+  rodada: number;
+  motivo: string;
+}
+
+export interface JogoDesmarcadoCalendario {
+  rodada: number;
+  idJogo: number;
+}
+
+/**
+ * Calcula cartões amarelos acumulados até `rodadaAlvo` e gera suspensões automáticas
+ * (válidas por APENAS 1 rodada, em `rodadaAlvo + 1`) para jogadores que:
+ * - Somaram 3 cartões amarelos (múltiplo de 3 ou 2 amarelos na mesma rodada), OU
+ * - Receberam 1 cartão vermelho na `rodadaAlvo`.
+ */
+export function calcularSuspensoesAutomaticasSumula(params: {
+  sumulas: SumulaJogoRegistro[];
+  rodadaAlvo: number;
+  totalRodadas?: number;
+}): {
+  suspensosProximaRodada: SuspensaoAutomaticaItem[];
+  amarelosPorJogador: Record<number, number>;
+} {
+  const { sumulas, rodadaAlvo, totalRodadas = 38 } = params;
+  const amarelosAntes: Record<number, number> = {};
+  const amarelosNaRodada: Record<number, number> = {};
+  const vermelhosNaRodada: Record<number, number> = {};
+
+  for (const s of sumulas) {
+    if (s.rodada > rodadaAlvo) continue;
+    for (const c of s.cartoes ?? []) {
+      if (s.rodada < rodadaAlvo) {
+        if (c.tipo === 'amarelo') {
+          amarelosAntes[c.idJogador] = (amarelosAntes[c.idJogador] ?? 0) + 1;
+        }
+      } else {
+        if (c.tipo === 'amarelo') {
+          amarelosNaRodada[c.idJogador] = (amarelosNaRodada[c.idJogador] ?? 0) + 1;
+        } else if (c.tipo === 'vermelho') {
+          vermelhosNaRodada[c.idJogador] = (vermelhosNaRodada[c.idJogador] ?? 0) + 1;
+        }
+      }
+    }
+  }
+
+  const amarelosPorJogador: Record<number, number> = { ...amarelosAntes };
+  for (const [idStr, qtd] of Object.entries(amarelosNaRodada)) {
+    const id = Number(idStr);
+    amarelosPorJogador[id] = (amarelosPorJogador[id] ?? 0) + qtd;
+  }
+
+  const suspensosProximaRodada: SuspensaoAutomaticaItem[] = [];
+  const proxRodada = rodadaAlvo + 1;
+  if (proxRodada <= totalRodadas) {
+    const candidatos = new Set<number>([
+      ...Object.keys(amarelosNaRodada).map(Number),
+      ...Object.keys(vermelhosNaRodada).map(Number),
+    ]);
+    for (const idJogador of Array.from(candidatos).sort((a, b) => a - b)) {
+      const qtdV = vermelhosNaRodada[idJogador] ?? 0;
+      const qtdA = amarelosNaRodada[idJogador] ?? 0;
+      const antesA = amarelosAntes[idJogador] ?? 0;
+      const depoisA = antesA + qtdA;
+
+      let motivo: string | null = null;
+      if (qtdV >= 1) {
+        motivo = `Suspensão automática: cartão vermelho na Rodada ${rodadaAlvo}`;
+      } else if (qtdA >= 2) {
+        motivo = `Suspensão automática: 2 cartões amarelos na Rodada ${rodadaAlvo}`;
+      } else if (qtdA > 0 && Math.floor(antesA / 3) < Math.floor(depoisA / 3)) {
+        motivo = `Suspensão automática: ${depoisA}º cartão amarelo na Rodada ${rodadaAlvo}`;
+      }
+
+      if (motivo) {
+        suspensosProximaRodada.push({
+          idJogador,
+          rodada: proxRodada,
+          motivo,
+        });
+      }
+    }
+  }
+
+  return { suspensosProximaRodada, amarelosPorJogador };
+}
+
+/**
+ * Identifica quais jogos foram desmarcados na `rodada` pelo Calendário
+ * e todos os clubes envolvidos (mandante e visitante) que ficam fora dessa rodada.
+ */
+export function calcularClubesRemovidosDaRodada(params: {
+  agenda: Array<{ idJogo: number; rodada: number; idMandante: number; idVisitante: number }>;
+  jogosDesmarcados: JogoDesmarcadoCalendario[];
+  rodada: number;
+}): {
+  jogosDesmarcadosRodadaSet: Set<number>;
+  clubesRemovidosSet: Set<number>;
+} {
+  const { agenda, jogosDesmarcados, rodada } = params;
+  const jogosDesmarcadosRodadaSet = new Set<number>(
+    jogosDesmarcados.filter((j) => j.rodada === rodada).map((j) => j.idJogo)
+  );
+  const clubesRemovidosSet = new Set<number>();
+
+  if (jogosDesmarcadosRodadaSet.size > 0) {
+    for (const p of agenda) {
+      if (p.rodada === rodada && jogosDesmarcadosRodadaSet.has(p.idJogo)) {
+        clubesRemovidosSet.add(p.idMandante);
+        clubesRemovidosSet.add(p.idVisitante);
+      }
+    }
+  }
+
+  return { jogosDesmarcadosRodadaSet, clubesRemovidosSet };
+}
+
 export interface OpcaoPosicaoEditor {
   id: PosicaoDetalhada;
   label: string;

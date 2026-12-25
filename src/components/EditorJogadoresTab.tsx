@@ -3,8 +3,10 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Ban,
+  Calendar,
   Check,
   CheckCircle2,
+  ClipboardList,
   HeartPulse,
   Loader2,
   Lock,
@@ -18,18 +20,32 @@ import {
   X,
 } from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
-import type { Clube, JogadorCatalogo, PosicaoDetalhada, TecnicoCatalogo } from '../engine';
+import type {
+  Clube,
+  JogadorCatalogo,
+  PartidaAgenda,
+  PosicaoDetalhada,
+  TecnicoCatalogo,
+} from '../engine';
 import {
   OPCOES_POSICAO_BASE,
   normalizarTextoBusca,
   ordenarOpcoesPorSugestao,
   sugerirOrdemPosicoesEmMassa,
+  type CartaoSumulaRegistro,
+  type GolSumulaRegistro,
+  type JogoDesmarcadoCalendario,
   type RegistroIndisponibilidade,
   type StatusDisponibilidade,
+  type SumulaJogoRegistro,
   type TipoTransferenciaMercado,
   type TransferenciaMercadoRegistro,
 } from '../engine/editorHelpers';
 import { ClubBadge, PersonAvatar, PosicaoBadge } from './BrandMark';
+import {
+  CalendarioEditorPanel,
+  SumulaEditorPanel,
+} from './EditorSumulaCalendarioPanels';
 import {
   construirCaminhoAba,
   navegarParaCaminho,
@@ -62,11 +78,14 @@ interface EditorJogadoresTabProps {
   jogadores: JogadorCatalogo[];
   tecnicos: TecnicoCatalogo[];
   clubes: Clube[];
+  agenda: PartidaAgenda[];
   clubesPorId: Map<number, Clube>;
   clubesAtuaisJogadores: Record<number, number>;
   clubesAtuaisTecnicos: Record<number, number>;
   jogadoresVendidosSet: Set<number>;
   transferenciasMercado: TransferenciaMercadoRegistro[];
+  sumulasSalvas: SumulaJogoRegistro[];
+  jogosDesmarcados: JogoDesmarcadoCalendario[];
   edicoesSalvas: Record<number, EdicaoJogador>;
   edicoesTecnicosSalvas: Record<number, EdicaoTecnico>;
   rodadaAtual: number;
@@ -89,6 +108,19 @@ interface EditorJogadoresTabProps {
   }) => Promise<{ ok: boolean; erro?: string }>;
   onCancelarTransferenciaMercado: (
     idTransferencia: string
+  ) => Promise<{ ok: boolean; erro?: string }>;
+  onSalvarSumula: (params: {
+    idJogo: number;
+    rodada: number;
+    golsMandante: number | null;
+    golsVisitante: number | null;
+    gols: GolSumulaRegistro[];
+    cartoes: CartaoSumulaRegistro[];
+  }) => Promise<{ ok: boolean; erro?: string }>;
+  onAlternarValidadeJogoCalendario: (
+    rodada: number,
+    idJogo: number,
+    valido: boolean
   ) => Promise<{ ok: boolean; erro?: string }>;
   onSalvarEdicao: (
     idJogador: number,
@@ -116,11 +148,14 @@ export function EditorJogadoresTab({
   jogadores,
   tecnicos,
   clubes,
+  agenda,
   clubesPorId,
   clubesAtuaisJogadores,
   clubesAtuaisTecnicos,
   jogadoresVendidosSet,
   transferenciasMercado,
+  sumulasSalvas,
+  jogosDesmarcados,
   edicoesSalvas,
   edicoesTecnicosSalvas,
   rodadaAtual,
@@ -132,6 +167,8 @@ export function EditorJogadoresTab({
   onAtualizarDisponibilidade,
   onCriarTransferenciaMercado,
   onCancelarTransferenciaMercado,
+  onSalvarSumula,
+  onAlternarValidadeJogoCalendario,
   onSalvarEdicao,
   onSalvarEdicaoTecnico,
   onSalvarPosicaoEmMassa,
@@ -764,6 +801,43 @@ export function EditorJogadoresTab({
                 }`}
               >
                 {transferenciasAtivas.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubAba('sumula')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-extrabold transition-all ${
+              subAba === 'sumula'
+                ? 'bg-[#16E57D] text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <ClipboardList className="h-4 w-4 shrink-0" />
+            <span>Súmula</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubAba('calendario')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-extrabold transition-all ${
+              subAba === 'calendario'
+                ? 'bg-[#16E57D] text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Calendar className="h-4 w-4 shrink-0" />
+            <span>Calendário</span>
+            {jogosDesmarcados.filter((j) => j.rodada === rodadaAtual).length > 0 && (
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-black tabular-nums ${
+                  subAba === 'calendario'
+                    ? 'bg-slate-950/15 text-slate-950'
+                    : 'bg-rose-500/20 text-rose-200'
+                }`}
+              >
+                {jogosDesmarcados.filter((j) => j.rodada === rodadaAtual).length}
               </span>
             )}
           </button>
@@ -2063,6 +2137,32 @@ export function EditorJogadoresTab({
             )}
           </div>
         </div>
+      )}
+
+      {/* ================= ABA 4: SÚMULA ================= */}
+      {subAba === 'sumula' && (
+        <SumulaEditorPanel
+          rodadaAtual={rodadaAtual}
+          agenda={agenda}
+          clubesPorId={clubesPorId}
+          jogadores={jogadores}
+          clubesAtuaisJogadores={clubesAtuaisJogadores}
+          jogadoresVendidosSet={jogadoresVendidosSet}
+          sumulasSalvas={sumulasSalvas}
+          jogosDesmarcados={jogosDesmarcados}
+          onSalvarSumula={onSalvarSumula}
+        />
+      )}
+
+      {/* ================= ABA 5: CALENDÁRIO ================= */}
+      {subAba === 'calendario' && (
+        <CalendarioEditorPanel
+          rodadaAtual={rodadaAtual}
+          agenda={agenda}
+          clubesPorId={clubesPorId}
+          jogosDesmarcados={jogosDesmarcados}
+          onAlternarValidadeJogo={onAlternarValidadeJogoCalendario}
+        />
       )}
     </div>
   );

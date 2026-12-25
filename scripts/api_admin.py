@@ -216,6 +216,25 @@ def _garantir_schema(con: duckdb.DuckDBPyConnection) -> None:
             criado_em TIMESTAMP,
             cancelado_em TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS resenha_fc_sumulas (
+            id_registro VARCHAR PRIMARY KEY,
+            temporada INTEGER NOT NULL,
+            rodada INTEGER NOT NULL,
+            id_jogo BIGINT NOT NULL,
+            gols_mandante INTEGER,
+            gols_visitante INTEGER,
+            gols_json VARCHAR,
+            cartoes_json VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_calendario_jogos (
+            id_registro VARCHAR PRIMARY KEY,
+            temporada INTEGER NOT NULL,
+            rodada INTEGER NOT NULL,
+            id_jogo BIGINT NOT NULL,
+            valido BOOLEAN NOT NULL DEFAULT TRUE,
+            atualizado_em TIMESTAMP
+        );
         """
     )
 
@@ -1994,7 +2013,35 @@ class CriarTransferenciaMercadoBody(BaseModel):
     idClubeDestino: int | None = Field(default=None)
 
 
+class GolSumulaItem(BaseModel):
+    idJogador: int = Field(..., ge=1)
+    idClube: int = Field(..., ge=1)
+    quantidade: int = Field(default=1, ge=1, le=10)
+
+
+class CartaoSumulaItem(BaseModel):
+    idJogador: int = Field(..., ge=1)
+    idClube: int = Field(..., ge=1)
+    tipo: str = Field(..., min_length=7, max_length=10)  # 'amarelo' | 'vermelho'
+
+
+class SalvarSumulaBody(BaseModel):
+    temporada: int = Field(default=2026, ge=2020, le=2035)
+    rodada: int = Field(..., ge=1, le=38)
+    golsMandante: int | None = Field(default=None, ge=0, le=30)
+    golsVisitante: int | None = Field(default=None, ge=0, le=30)
+    gols: list[GolSumulaItem] = Field(default_factory=list)
+    cartoes: list[CartaoSumulaItem] = Field(default_factory=list)
+
+
+class AtualizarCalendarioJogoBody(BaseModel):
+    temporada: int = Field(default=2026, ge=2020, le=2035)
+    rodada: int = Field(..., ge=1, le=38)
+    valido: bool
+
+
 TIPOS_TRANSFERENCIA_MERCADO = {"nacional", "vendido"}
+TIPOS_CARTAO_VALIDOS = {"amarelo", "vermelho"}
 
 
 VISIBILIDADES_LIGA_VALIDAS = {"publica", "privada"}
@@ -3615,6 +3662,320 @@ def cancelar_transferencia_mercado(
         itens = _listar_transferencias_mercado_db(con, temporada)
 
     return {"ok": True, "idTransferencia": id_transferencia, "transferencias": itens}
+
+
+# ==================== SÚMULAS E SUSPENSÕES AUTOMÁTICAS (TABELA ISOLADA) ====================
+
+
+def _listar_sumulas_db(
+    con: duckdb.DuckDBPyConnection, temporada: int = 2026
+) -> list[dict[str, Any]]:
+    rows = con.execute(
+        """
+        SELECT
+            id_registro,
+            temporada,
+            rodada,
+            id_jogo,
+            gols_mandante,
+            gols_visitante,
+            gols_json,
+            cartoes_json,
+            CAST(atualizado_em AS VARCHAR)
+        FROM resenha_fc_sumulas
+        WHERE temporada = ?
+        ORDER BY rodada ASC, id_jogo ASC
+        """,
+        [int(temporada)],
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "idRegistro": str(r[0]),
+                "temporada": int(r[1]),
+                "rodada": int(r[2]),
+                "idJogo": int(r[3]),
+                "golsMandante": int(r[4]) if r[4] is not None else None,
+                "golsVisitante": int(r[5]) if r[5] is not None else None,
+                "gols": _safe_json_loads(r[6], []),
+                "cartoes": _safe_json_loads(r[7], []),
+                "atualizadoEm": str(r[8]) if r[8] else None,
+            }
+        )
+    return out
+
+
+def _calcular_suspensoes_sumulas_py(
+    sumulas: list[dict[str, Any]], rodada_alvo: int
+) -> tuple[list[dict[str, Any]], dict[int, int]]:
+    """
+    Percorre todas as súmulas até `rodada_alvo` e calcula:
+    - Amarelos acumulados por jogador até `rodada_alvo`.
+    - Jogadores automaticamente suspensos para `rodada_alvo + 1` (apenas 1 rodada):
+      * Levou 1 cartão vermelho na `rodada_alvo`; OU
+      * Somou múltiplo de 3 cartões amarelos na `rodada_alvo` (3º, 6º, 9º...) ou 2 amarelos na mesma rodada.
+    """
+    amarelos_antes: dict[int, int] = {}
+    amarelos_na_rodada: dict[int, int] = {}
+    vermelhos_na_rodada: dict[int, int] = {}
+
+    for s in sumulas:
+        rod = int(s["rodada"])
+        if rod > rodada_alvo:
+            continue
+        for c in s.get("cartoes") or []:
+            jid = int(c["idJogador"])
+            tipo = str(c.get("tipo", "")).lower()
+            if rod < rodada_alvo:
+                if tipo == "amarelo":
+                    amarelos_antes[jid] = amarelos_antes.get(jid, 0) + 1
+            else:
+                if tipo == "amarelo":
+                    amarelos_na_rodada[jid] = amarelos_na_rodada.get(jid, 0) + 1
+                elif tipo == "vermelho":
+                    vermelhos_na_rodada[jid] = vermelhos_na_rodada.get(jid, 0) + 1
+
+    amarelos_total: dict[int, int] = dict(amarelos_antes)
+    for jid, qtd in amarelos_na_rodada.items():
+        amarelos_total[jid] = amarelos_total.get(jid, 0) + qtd
+
+    suspensos: list[dict[str, Any]] = []
+    rod_susp = rodada_alvo + 1
+    if rod_susp <= TOTAL_RODADAS_TEMPORADA:
+        candidatos = set(amarelos_na_rodada.keys()) | set(vermelhos_na_rodada.keys())
+        for jid in sorted(candidatos):
+            qtd_v = vermelhos_na_rodada.get(jid, 0)
+            qtd_a = amarelos_na_rodada.get(jid, 0)
+            antes_a = amarelos_antes.get(jid, 0)
+            depois_a = antes_a + qtd_a
+
+            motivo: str | None = None
+            if qtd_v >= 1:
+                motivo = f"Suspensão automática: cartão vermelho na Rodada {rodada_alvo}"
+            elif qtd_a >= 2:
+                motivo = f"Suspensão automática: 2 cartões amarelos na Rodada {rodada_alvo}"
+            elif qtd_a > 0 and (antes_a // 3) < (depois_a // 3):
+                motivo = f"Suspensão automática: {depois_a}º cartão amarelo na Rodada {rodada_alvo}"
+
+            if motivo:
+                suspensos.append(
+                    {
+                        "idJogador": jid,
+                        "rodada": rod_susp,
+                        "motivo": motivo,
+                    }
+                )
+
+    return suspensos, amarelos_total
+
+
+@app.get("/api/sumulas")
+def listar_sumulas(
+    temporada: int = Query(default=2026, ge=2020, le=2035),
+    rodada: int | None = Query(default=None, ge=1, le=38),
+) -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        todas = _listar_sumulas_db(con, temporada)
+
+    rod_ref_calc = rodada if rodada is not None else 38
+    suspensos_prox, amarelos_acum = _calcular_suspensoes_sumulas_py(todas, rod_ref_calc)
+    return {
+        "ok": True,
+        "temporada": int(temporada),
+        "sumulas": todas,
+        "amarelosAcumulados": {str(k): v for k, v in amarelos_acum.items()},
+        "suspensoesProximaRodada": suspensos_prox,
+    }
+
+
+@app.put("/api/sumulas/{id_jogo}")
+def salvar_sumula_jogo(
+    id_jogo: int,
+    body: SalvarSumulaBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode registrar súmulas.",
+        )
+
+    cartoes_limpos = []
+    for c in body.cartoes:
+        t = c.tipo.strip().lower()
+        if t not in TIPOS_CARTAO_VALIDOS:
+            raise HTTPException(status_code=400, detail="Tipo de cartão inválido.")
+        cartoes_limpos.append(
+            {"idJogador": int(c.idJogador), "idClube": int(c.idClube), "tipo": t}
+        )
+
+    gols_limpos = [
+        {
+            "idJogador": int(g.idJogador),
+            "idClube": int(g.idClube),
+            "quantidade": int(g.quantidade),
+        }
+        for g in body.gols
+    ]
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    id_reg = f"{body.temporada}_r{body.rodada:02d}_j{id_jogo}"
+
+    with _LOCK:
+        con = get_con()
+        con.execute("DELETE FROM resenha_fc_sumulas WHERE id_registro = ?", [id_reg])
+        con.execute(
+            """
+            INSERT INTO resenha_fc_sumulas (
+                id_registro, temporada, rodada, id_jogo,
+                gols_mandante, gols_visitante, gols_json, cartoes_json, atualizado_em
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                id_reg,
+                int(body.temporada),
+                int(body.rodada),
+                int(id_jogo),
+                body.golsMandante,
+                body.golsVisitante,
+                json.dumps(gols_limpos, ensure_ascii=False, separators=(",", ":")),
+                json.dumps(cartoes_limpos, ensure_ascii=False, separators=(",", ":")),
+                agora,
+            ],
+        )
+
+        todas = _listar_sumulas_db(con, body.temporada)
+        suspensos_prox, amarelos_acum = _calcular_suspensoes_sumulas_py(todas, body.rodada)
+
+        # Sincroniza suspensões automáticas APENAS para a rodada seguinte (rodada + 1)
+        rod_prox = int(body.rodada) + 1
+        if rod_prox <= TOTAL_RODADAS_TEMPORADA:
+            prefixo_auto = f"{body.temporada}_r{rod_prox:02d}_auto_j%"
+            con.execute(
+                """
+                DELETE FROM resenha_fc_disponibilidade
+                WHERE temporada = ?
+                  AND rodada = ?
+                  AND id_registro LIKE ?
+                """,
+                [int(body.temporada), rod_prox, prefixo_auto],
+            )
+            if suspensos_prox:
+                # Evita duplicar se já havia suspensão manual para o mesmo jogador nesta rodada
+                ids_susp = [int(s["idJogador"]) for s in suspensos_prox]
+                ph = ", ".join(["?"] * len(ids_susp))
+                con.execute(
+                    f"""
+                    DELETE FROM resenha_fc_disponibilidade
+                    WHERE temporada = ?
+                      AND rodada = ?
+                      AND status = 'suspenso'
+                      AND id_jogador IN ({ph})
+                    """,
+                    [int(body.temporada), rod_prox, *ids_susp],
+                )
+                con.executemany(
+                    """
+                    INSERT INTO resenha_fc_disponibilidade (
+                        id_registro, temporada, rodada, id_jogador, status, motivo, atualizado_em
+                    )
+                    VALUES (?, ?, ?, ?, 'suspenso', ?, ?)
+                    """,
+                    [
+                        (
+                            f"{body.temporada}_r{rod_prox:02d}_auto_j{int(s['idJogador'])}",
+                            int(body.temporada),
+                            rod_prox,
+                            int(s["idJogador"]),
+                            str(s["motivo"]),
+                            agora,
+                        )
+                        for s in suspensos_prox
+                    ],
+                )
+
+    return {
+        "ok": True,
+        "idJogo": int(id_jogo),
+        "rodada": int(body.rodada),
+        "sumulas": todas,
+        "amarelosAcumulados": {str(k): v for k, v in amarelos_acum.items()},
+        "suspensoesProximaRodada": suspensos_prox,
+    }
+
+
+# ==================== CALENDÁRIO DE JOGOS VÁLIDOS DA RODADA (TABELA ISOLADA) ====================
+
+
+def _listar_jogos_desmarcados_db(
+    con: duckdb.DuckDBPyConnection, temporada: int = 2026
+) -> list[dict[str, int]]:
+    rows = con.execute(
+        """
+        SELECT rodada, id_jogo
+        FROM resenha_fc_calendario_jogos
+        WHERE temporada = ? AND valido = FALSE
+        ORDER BY rodada ASC, id_jogo ASC
+        """,
+        [int(temporada)],
+    ).fetchall()
+    return [{"rodada": int(r[0]), "idJogo": int(r[1])} for r in rows]
+
+
+@app.get("/api/calendario/jogos")
+def listar_calendario_jogos(
+    temporada: int = Query(default=2026, ge=2020, le=2035),
+) -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        desmarcados = _listar_jogos_desmarcados_db(con, temporada)
+    return {
+        "ok": True,
+        "temporada": int(temporada),
+        "jogosDesmarcados": desmarcados,
+    }
+
+
+@app.put("/api/calendario/jogos/{id_jogo}")
+def atualizar_calendario_jogo(
+    id_jogo: int,
+    body: AtualizarCalendarioJogoBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode alterar o calendário da rodada.",
+        )
+
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    id_reg = f"{body.temporada}_r{body.rodada:02d}_j{id_jogo}"
+
+    with _LOCK:
+        con = get_con()
+        con.execute("DELETE FROM resenha_fc_calendario_jogos WHERE id_registro = ?", [id_reg])
+        if not body.valido:
+            con.execute(
+                """
+                INSERT INTO resenha_fc_calendario_jogos (
+                    id_registro, temporada, rodada, id_jogo, valido, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, FALSE, ?)
+                """,
+                [id_reg, int(body.temporada), int(body.rodada), int(id_jogo), agora],
+            )
+        desmarcados = _listar_jogos_desmarcados_db(con, body.temporada)
+
+    return {
+        "ok": True,
+        "idJogo": int(id_jogo),
+        "rodada": int(body.rodada),
+        "valido": bool(body.valido),
+        "jogosDesmarcados": desmarcados,
+    }
 
 
 if __name__ == "__main__":

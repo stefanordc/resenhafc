@@ -60,8 +60,13 @@ import type { FiltroPosicaoMercado } from './components/MarketPanel';
 import type { EdicaoJogador, EdicaoTecnico } from './components/EditorJogadoresTab';
 import {
   aplicarTransferenciasMercado,
+  calcularClubesRemovidosDaRodada,
+  type CartaoSumulaRegistro,
+  type GolSumulaRegistro,
+  type JogoDesmarcadoCalendario,
   type RegistroIndisponibilidade,
   type StatusDisponibilidade,
+  type SumulaJogoRegistro,
   type TipoTransferenciaMercado,
   type TransferenciaMercadoRegistro,
 } from './engine/editorHelpers';
@@ -241,12 +246,14 @@ export function App() {
   const estadoRef = useRef<EstadoJogo | null>(null);
   estadoRef.current = estado;
 
-  // Edições de jogadores, técnicos e transferências do mercado
+  // Edições de jogadores, técnicos, transferências do mercado, súmulas e calendário
   const [edicoesJogadores, setEdicoesJogadores] = useState<Record<number, EdicaoJogador>>({});
   const [edicoesTecnicos, setEdicoesTecnicos] = useState<Record<number, EdicaoTecnico>>({});
   const [transferenciasMercado, setTransferenciasMercado] = useState<
     TransferenciaMercadoRegistro[]
   >([]);
+  const [sumulasSalvas, setSumulasSalvas] = useState<SumulaJogoRegistro[]>([]);
+  const [jogosDesmarcados, setJogosDesmarcados] = useState<JogoDesmarcadoCalendario[]>([]);
   const [apiAdminConectada, setApiAdminConectada] = useState(false);
   const [usuariosReaisPorRodada, setUsuariosReaisPorRodada] = useState<Record<number, number[]>>({});
 
@@ -486,10 +493,12 @@ export function App() {
 
   const carregarEdicoesApi = useCallback(async () => {
     try {
-      const [resp, respTec, respTransf] = await Promise.all([
+      const [resp, respTec, respTransf, respSum, respCal] = await Promise.all([
         fetch('/api/jogadores/edicoes'),
         fetch('/api/tecnicos/edicoes').catch(() => null),
         fetch(`/api/mercado/transferencias?temporada=${APP_CONFIG.season.year}`).catch(() => null),
+        fetch(`/api/sumulas?temporada=${APP_CONFIG.season.year}`).catch(() => null),
+        fetch(`/api/calendario/jogos?temporada=${APP_CONFIG.season.year}`).catch(() => null),
       ]);
       if (!resp.ok) {
         setApiAdminConectada(false);
@@ -516,6 +525,18 @@ export function App() {
           transferencias?: TransferenciaMercadoRegistro[];
         };
         setTransferenciasMercado(payloadTr.transferencias ?? []);
+      }
+      if (respSum && respSum.ok) {
+        const payloadSum = (await respSum.json()) as {
+          sumulas?: SumulaJogoRegistro[];
+        };
+        setSumulasSalvas(payloadSum.sumulas ?? []);
+      }
+      if (respCal && respCal.ok) {
+        const payloadCal = (await respCal.json()) as {
+          jogosDesmarcados?: JogoDesmarcadoCalendario[];
+        };
+        setJogosDesmarcados(payloadCal.jogosDesmarcados ?? []);
       }
       setEdicoesJogadores(mapa);
       setEdicoesTecnicos(mapaTec);
@@ -562,12 +583,14 @@ export function App() {
             return;
           }
 
-          const [respEd, respTec, respTransf, progressoDb] = await Promise.all([
+          const [respEd, respTec, respTransf, respSum, respCal, progressoDb] = await Promise.all([
             fetch('/api/jogadores/edicoes').catch(() => null),
             fetch('/api/tecnicos/edicoes').catch(() => null),
             fetch(`/api/mercado/transferencias?temporada=${APP_CONFIG.season.year}`).catch(
               () => null
             ),
+            fetch(`/api/sumulas?temporada=${APP_CONFIG.season.year}`).catch(() => null),
+            fetch(`/api/calendario/jogos?temporada=${APP_CONFIG.season.year}`).catch(() => null),
             buscarProgressoBanco(uidAtual).catch(() => null),
           ]);
 
@@ -579,6 +602,22 @@ export function App() {
               transferencias?: TransferenciaMercadoRegistro[];
             };
             setTransferenciasMercado(payloadTr.transferencias ?? []);
+            apiAtiva = true;
+          }
+
+          if (respSum && respSum.ok) {
+            const payloadSum = (await respSum.json()) as {
+              sumulas?: SumulaJogoRegistro[];
+            };
+            setSumulasSalvas(payloadSum.sumulas ?? []);
+            apiAtiva = true;
+          }
+
+          if (respCal && respCal.ok) {
+            const payloadCal = (await respCal.json()) as {
+              jogosDesmarcados?: JogoDesmarcadoCalendario[];
+            };
+            setJogosDesmarcados(payloadCal.jogosDesmarcados ?? []);
             apiAtiva = true;
           }
 
@@ -1011,16 +1050,45 @@ export function App() {
     [bootstrap]
   );
 
+  // Jogos retirados da rodada atual e clubes removidos da rodada no Calendário
+  const { clubesRemovidosSet: clubesRemovidosRodadaSet } = useMemo(
+    () =>
+      calcularClubesRemovidosDaRodada({
+        agenda: bootstrap?.agenda ?? [],
+        jogosDesmarcados,
+        rodada: rodadaAtualAtiva,
+      }),
+    [bootstrap?.agenda, jogosDesmarcados, rodadaAtualAtiva]
+  );
+
+  // Agenda filtrada (sem os jogos desmarcados pelo admin no Calendário)
+  const agendaValidaPorRodada = useMemo(() => {
+    if (!bootstrap) return [];
+    if (jogosDesmarcados.length === 0) return bootstrap.agenda;
+    const desmKeys = new Set(jogosDesmarcados.map((j) => `${j.rodada}:${j.idJogo}`));
+    return bootstrap.agenda.filter((p) => !desmKeys.has(`${p.rodada}:${p.idJogo}`));
+  }, [bootstrap, jogosDesmarcados]);
+
+  // Clubes ativos no Mercado da rodada (exclui clubes de jogos desmarcados)
+  const clubesAtivosRodada = useMemo(
+    () => (bootstrap?.clubes ?? []).filter((c) => !clubesRemovidosRodadaSet.has(c.id)),
+    [bootstrap, clubesRemovidosRodadaSet]
+  );
+
   // Técnicos disponíveis no Mercado: apenas os que estavam no comando de um clube na rodada atual
+  // e cujo clube tem jogo válido na rodada
   const tecnicosAtivosRodada = useMemo(() => {
     if (!bootstrap) return [];
-    return bootstrap.tecnicos.filter(
-      (t) =>
+    return bootstrap.tecnicos.filter((t) => {
+      const ativoNaRod =
         !t.rodadasAtivas ||
         t.rodadasAtivas.length === 0 ||
-        t.rodadasAtivas.includes(rodadaAtualAtiva)
-    );
-  }, [bootstrap, rodadaAtualAtiva]);
+        t.rodadasAtivas.includes(rodadaAtualAtiva);
+      if (!ativoNaRod) return false;
+      const cid = estado?.clubesAtuaisTecnicos[t.id] ?? t.idClubeInicial;
+      return !clubesRemovidosRodadaSet.has(cid);
+    });
+  }, [bootstrap, rodadaAtualAtiva, estado?.clubesAtuaisTecnicos, clubesRemovidosRodadaSet]);
   const posicaoPorJogador = useMemo(
     () => new Map((bootstrap?.jogadores ?? []).map((j) => [j.id, j.posicao])),
     [bootstrap]
@@ -1037,10 +1105,15 @@ export function App() {
     [estado?.clubesAtuaisJogadores, transferenciasMercado, rodadaAtualAtiva]
   );
 
-  // Jogadores ativos no campeonato (exclui vendidos do mercado de escalação, mantendo foto e histórico)
+  // Jogadores ativos no mercado da rodada (exclui vendidos e clubes de jogos retirados no Calendário)
   const jogadoresAtivosMercado = useMemo(
-    () => (bootstrap?.jogadores ?? []).filter((j) => !jogadoresVendidosSet.has(j.id)),
-    [bootstrap, jogadoresVendidosSet]
+    () =>
+      (bootstrap?.jogadores ?? []).filter((j) => {
+        if (jogadoresVendidosSet.has(j.id)) return false;
+        const cid = clubesEfetivosJogadores[j.id] ?? j.idClubeInicial;
+        return !clubesRemovidosRodadaSet.has(cid);
+      }),
+    [bootstrap, jogadoresVendidosSet, clubesEfetivosJogadores, clubesRemovidosRodadaSet]
   );
 
   // Entidades com preço e clube atuais para validação
@@ -1114,12 +1187,12 @@ export function App() {
     return calcularClassificacao(bootstrap.clubes, partidasReveladas);
   }, [bootstrap, estado]);
 
-  // Próximo adversário de cada clube na rodada atual (sem spoiler)
+  // Próximo adversário de cada clube na rodada atual (sem spoiler e respeitando o Calendário)
   const proximosConfrontos = useMemo(() => {
     if (!bootstrap || !estado) return new Map();
     const rod = Math.min(estado.rodadaAtual, APP_CONFIG.season.totalRounds);
-    return mapearProximosConfrontos(bootstrap.agenda, rod, clubesPorId);
-  }, [bootstrap, estado?.rodadaAtual, clubesPorId]);
+    return mapearProximosConfrontos(agendaValidaPorRodada, rod, clubesPorId);
+  }, [bootstrap, agendaValidaPorRodada, estado?.rodadaAtual, clubesPorId]);
 
   // Métricas financeiras e validação
   const { custoTotal, patrimonio, validacao } = useMemo(() => {
@@ -1156,9 +1229,18 @@ export function App() {
         );
         continue;
       }
+      const jogTit = jogadoresPorId.get(idTit);
+      const cidTit = clubesEfetivosJogadores[idTit] ?? jogTit?.idClubeInicial;
+      if (cidTit !== undefined && clubesRemovidosRodadaSet.has(cidTit)) {
+        const nomeClube = clubesPorId.get(cidTit)?.nome ?? 'clube';
+        errosIndisp.push(
+          `${jogTit?.nome ?? 'Jogador'} (${nomeClube}) está fora porque o jogo foi retirado da Rodada ${estado.rodadaAtual}.`
+        );
+        continue;
+      }
       const reg = indisponiveisRodadaAtual[idTit];
       if (reg) {
-        const nomeJog = jogadoresPorId.get(idTit)?.nome ?? 'Jogador';
+        const nomeJog = jogTit?.nome ?? 'Jogador';
         errosIndisp.push(
           `${nomeJog} está ${reg.status === 'suspenso' ? 'suspenso' : 'lesionado'} e indisponível para a Rodada ${estado.rodadaAtual}.`
         );
@@ -1173,9 +1255,18 @@ export function App() {
         );
         continue;
       }
+      const jogRes = jogadoresPorId.get(idRes);
+      const cidRes = clubesEfetivosJogadores[idRes] ?? jogRes?.idClubeInicial;
+      if (cidRes !== undefined && clubesRemovidosRodadaSet.has(cidRes)) {
+        const nomeClube = clubesPorId.get(cidRes)?.nome ?? 'clube';
+        errosIndisp.push(
+          `Reserva ${jogRes?.nome ?? 'Jogador'} (${nomeClube}) está fora porque o jogo foi retirado da Rodada ${estado.rodadaAtual}.`
+        );
+        continue;
+      }
       const reg = indisponiveisRodadaAtual[idRes];
       if (reg) {
-        const nomeJog = jogadoresPorId.get(idRes)?.nome ?? 'Reserva';
+        const nomeJog = jogRes?.nome ?? 'Reserva';
         errosIndisp.push(
           `Reserva ${nomeJog} está ${reg.status === 'suspenso' ? 'suspenso' : 'lesionado'} e indisponível para a Rodada ${estado.rodadaAtual}.`
         );
@@ -1183,7 +1274,14 @@ export function App() {
     }
     if (estado.escalacaoAtual.idTecnico !== null) {
       const tecAtual = tecnicosPorId.get(estado.escalacaoAtual.idTecnico);
-      if (
+      const cidTec =
+        estado.clubesAtuaisTecnicos[estado.escalacaoAtual.idTecnico] ?? tecAtual?.idClubeInicial;
+      if (cidTec !== undefined && clubesRemovidosRodadaSet.has(cidTec)) {
+        const nomeClube = clubesPorId.get(cidTec)?.nome ?? 'clube';
+        errosIndisp.push(
+          `Técnico ${tecAtual?.nome ?? ''} (${nomeClube}) está fora porque o jogo foi retirado da Rodada ${estado.rodadaAtual}.`
+        );
+      } else if (
         tecAtual?.rodadasAtivas &&
         tecAtual.rodadasAtivas.length > 0 &&
         !tecAtual.rodadasAtivas.includes(rodadaAtualAtiva)
@@ -1204,6 +1302,9 @@ export function App() {
     tecnicosMercadoMap,
     indisponiveisRodadaAtual,
     jogadoresVendidosSet,
+    clubesEfetivosJogadores,
+    clubesRemovidosRodadaSet,
+    clubesPorId,
     jogadoresPorId,
     tecnicosPorId,
     rodadaAtualAtiva,
@@ -1239,6 +1340,15 @@ export function App() {
       if (jogadoresVendidosSet.has(idJogador)) {
         mostrarToast(
           `${jog.nome} foi vendido e não participa mais do campeonato.`,
+          'erro'
+        );
+        return;
+      }
+
+      const cidJogAtual = clubesEfetivosJogadores[idJogador] ?? jog.idClubeInicial;
+      if (clubesRemovidosRodadaSet.has(cidJogAtual)) {
+        mostrarToast(
+          `O jogo do clube de ${jog.nome} foi retirado da Rodada ${estado.rodadaAtual}.`,
           'erro'
         );
         return;
@@ -1368,6 +1478,7 @@ export function App() {
       mostrarToast,
       indisponiveisRodadaAtual,
       clubesEfetivosJogadores,
+      clubesRemovidosRodadaSet,
       jogadoresVendidosSet,
     ]
   );
@@ -1468,8 +1579,15 @@ export function App() {
       }
 
       const idClube = estado.clubesAtuaisTecnicos[idTecnico] ?? tec.idClubeInicial;
+      if (clubesRemovidosRodadaSet.has(idClube)) {
+        mostrarToast(
+          `O jogo do clube de ${tec.nome} foi retirado da Rodada ${estado.rodadaAtual}.`,
+          'erro'
+        );
+        return;
+      }
       const qtdClube = esc.titulares.filter(
-        (id) => (estado.clubesAtuaisJogadores[id] ?? jogadoresPorId.get(id)?.idClubeInicial) === idClube
+        (id) => (clubesEfetivosJogadores[id] ?? jogadoresPorId.get(id)?.idClubeInicial) === idClube
       ).length;
       if (qtdClube >= APP_CONFIG.season.maxPerClub) {
         mostrarToast(
@@ -1487,7 +1605,15 @@ export function App() {
       });
       mostrarToast(`Técnico ${tec.nome} contratado!`);
     },
-    [estado, tecnicosPorId, jogadoresPorId, rodadaAtualAtiva, mostrarToast]
+    [
+      estado,
+      tecnicosPorId,
+      jogadoresPorId,
+      clubesEfetivosJogadores,
+      clubesRemovidosRodadaSet,
+      rodadaAtualAtiva,
+      mostrarToast,
+    ]
   );
 
   const handleRemoverTecnico = useCallback(() => {
@@ -1564,12 +1690,13 @@ export function App() {
       if (faltamNaPos === 0) continue;
 
       const candidatos = bootstrap.jogadores
-        .filter(
-          (j) =>
-            j.posicao === pos &&
-            !indisponiveisRodadaAtual[j.id] &&
-            !jogadoresVendidosSet.has(j.id)
-        )
+        .filter((j) => {
+          if (j.posicao !== pos || indisponiveisRodadaAtual[j.id] || jogadoresVendidosSet.has(j.id)) {
+            return false;
+          }
+          const cid = clubesEfetivosJogadores[j.id] ?? j.idClubeInicial;
+          return !clubesRemovidosRodadaSet.has(cid);
+        })
         .map((j) => ({
           id: j.id,
           idClube: clubesEfetivosJogadores[j.id] ?? j.idClubeInicial,
@@ -1642,24 +1769,35 @@ export function App() {
       const menorTit = Math.min(...precosPos);
 
       const resAtual = reservas[pos];
+      const cidResAtual =
+        resAtual !== undefined
+          ? (clubesEfetivosJogadores[resAtual] ?? jogadoresPorId.get(resAtual)?.idClubeInicial)
+          : undefined;
       if (
         resAtual !== undefined &&
         !titulares.includes(resAtual) &&
         !indisponiveisRodadaAtual[resAtual] &&
+        !jogadoresVendidosSet.has(resAtual) &&
+        !(cidResAtual !== undefined && clubesRemovidosRodadaSet.has(cidResAtual)) &&
         (estado.precosJogadores[resAtual] ?? 0) <= menorTit + 0.001
       ) {
         continue;
       }
 
       const melhorRes = bootstrap.jogadores
-        .filter(
-          (j) =>
-            j.posicao === pos &&
-            !titulares.includes(j.id) &&
-            !indisponiveisRodadaAtual[j.id] &&
-            !jogadoresVendidosSet.has(j.id) &&
-            (estado.precosJogadores[j.id] ?? j.precoInicial) <= menorTit + 0.001
-        )
+        .filter((j) => {
+          if (
+            j.posicao !== pos ||
+            titulares.includes(j.id) ||
+            indisponiveisRodadaAtual[j.id] ||
+            jogadoresVendidosSet.has(j.id) ||
+            (estado.precosJogadores[j.id] ?? j.precoInicial) > menorTit + 0.001
+          ) {
+            return false;
+          }
+          const cid = clubesEfetivosJogadores[j.id] ?? j.idClubeInicial;
+          return !clubesRemovidosRodadaSet.has(cid);
+        })
         .sort(
           (a, b) =>
             (estado.precosJogadores[b.id] ?? b.precoInicial) -
@@ -1712,6 +1850,7 @@ export function App() {
     posicaoPorJogador,
     indisponiveisRodadaAtual,
     clubesEfetivosJogadores,
+    clubesRemovidosRodadaSet,
     jogadoresVendidosSet,
     mostrarToast,
   ]);
@@ -2436,6 +2575,137 @@ export function App() {
     [ehAdmin, usuarioLogado?.email, mostrarToast]
   );
 
+  const handleSalvarSumula = useCallback(
+    async (params: {
+      idJogo: number;
+      rodada: number;
+      golsMandante: number | null;
+      golsVisitante: number | null;
+      gols: GolSumulaRegistro[];
+      cartoes: CartaoSumulaRegistro[];
+    }): Promise<{ ok: boolean; erro?: string }> => {
+      if (!ehAdmin) {
+        mostrarToast('Acesso restrito ao administrador.', 'erro');
+        return { ok: false, erro: 'Acesso restrito.' };
+      }
+      try {
+        const resp = await fetch(`/api/sumulas/${params.idJogo}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': usuarioLogado?.email ?? '',
+          },
+          body: JSON.stringify({
+            temporada: APP_CONFIG.season.year,
+            rodada: params.rodada,
+            golsMandante: params.golsMandante,
+            golsVisitante: params.golsVisitante,
+            gols: params.gols,
+            cartoes: params.cartoes,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          sumulas?: SumulaJogoRegistro[];
+          suspensoesProximaRodada?: Array<{ idJogador: number; rodada: number; motivo: string }>;
+          detail?: string;
+        };
+        if (!resp.ok) {
+          const msg = data.detail ?? 'Não foi possível salvar a súmula.';
+          mostrarToast(msg, 'erro');
+          return { ok: false, erro: msg };
+        }
+        setSumulasSalvas(data.sumulas ?? []);
+        setApiAdminConectada(true);
+
+        const rodProx = params.rodada + 1;
+        if (rodProx <= APP_CONFIG.season.totalRounds) {
+          if (rodProx === rodadaDisponibilidadeEditor || rodProx === rodadaAtualAtiva) {
+            const mapaAtualizado = await carregarDisponibilidadeRodada(rodProx);
+            if (mapaAtualizado) {
+              if (rodProx === rodadaDisponibilidadeEditor) {
+                setIndisponiveisEditor(mapaAtualizado);
+              }
+              if (rodProx === rodadaAtualAtiva) {
+                setIndisponiveisRodadaAtual(mapaAtualizado);
+              }
+            }
+          }
+        }
+
+        const qtdSusp = data.suspensoesProximaRodada?.length ?? 0;
+        mostrarToast(
+          qtdSusp > 0 && rodProx <= APP_CONFIG.season.totalRounds
+            ? `Súmula salva! ${qtdSusp} ${qtdSusp === 1 ? 'jogador suspenso automaticamente' : 'jogadores suspensos automaticamente'} na Rodada ${rodProx}.`
+            : 'Súmula salva com sucesso!'
+        );
+        return { ok: true };
+      } catch {
+        mostrarToast('Não foi possível salvar a súmula no momento.', 'erro');
+        setApiAdminConectada(false);
+        return { ok: false, erro: 'Sem conexão no momento.' };
+      }
+    },
+    [
+      ehAdmin,
+      usuarioLogado?.email,
+      rodadaDisponibilidadeEditor,
+      rodadaAtualAtiva,
+      carregarDisponibilidadeRodada,
+      mostrarToast,
+    ]
+  );
+
+  const handleAlternarValidadeJogoCalendario = useCallback(
+    async (
+      rodada: number,
+      idJogo: number,
+      valido: boolean
+    ): Promise<{ ok: boolean; erro?: string }> => {
+      if (!ehAdmin) {
+        mostrarToast('Acesso restrito ao administrador.', 'erro');
+        return { ok: false, erro: 'Acesso restrito.' };
+      }
+      try {
+        const resp = await fetch(`/api/calendario/jogos/${idJogo}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': usuarioLogado?.email ?? '',
+          },
+          body: JSON.stringify({
+            temporada: APP_CONFIG.season.year,
+            rodada,
+            valido,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          jogosDesmarcados?: JogoDesmarcadoCalendario[];
+          detail?: string;
+        };
+        if (!resp.ok) {
+          const msg = data.detail ?? 'Não foi possível atualizar o calendário.';
+          mostrarToast(msg, 'erro');
+          return { ok: false, erro: msg };
+        }
+        setJogosDesmarcados(data.jogosDesmarcados ?? []);
+        setApiAdminConectada(true);
+        mostrarToast(
+          valido
+            ? `Jogo reativado na Rodada ${rodada}! Jogadores dos dois clubes voltaram ao mercado.`
+            : `Jogo retirado da Rodada ${rodada}! Todos os jogadores dos dois clubes foram removidos desta rodada.`
+        );
+        return { ok: true };
+      } catch {
+        mostrarToast('Não foi possível atualizar o calendário no momento.', 'erro');
+        setApiAdminConectada(false);
+        return { ok: false, erro: 'Sem conexão no momento.' };
+      }
+    },
+    [ehAdmin, usuarioLogado?.email, mostrarToast]
+  );
+
   // Tela de login/cadastro abre INSTANTANEAMENTE sem esperar bootstrap ou API
   if (!usuarioLogado) {
     return (
@@ -2765,7 +3035,7 @@ export function App() {
                       caixa={estado.caixa}
                       escalacao={estado.escalacaoAtual}
                       kValorizacao={bootstrap.calibracao.kValorizacao}
-                      clubes={bootstrap.clubes}
+                      clubes={clubesAtivosRodada}
                       clubesPorId={clubesPorId}
                       proximosConfrontos={proximosConfrontos}
                       jogadores={jogadoresAtivosMercado}
@@ -2804,7 +3074,7 @@ export function App() {
               caixa={estado.caixa}
               escalacao={estado.escalacaoAtual}
               kValorizacao={bootstrap.calibracao.kValorizacao}
-              clubes={bootstrap.clubes}
+              clubes={clubesAtivosRodada}
               clubesPorId={clubesPorId}
               proximosConfrontos={proximosConfrontos}
               jogadores={jogadoresAtivosMercado}
@@ -2854,7 +3124,7 @@ export function App() {
           <div>
             <MatchesTab
               rodadaAtual={estado.rodadaAtual}
-              agenda={bootstrap.agenda}
+              agenda={agendaValidaPorRodada}
               rodadasReveladas={estado.rodadasReveladas}
               clubesPorId={clubesPorId}
               classificacaoAtual={classificacaoAtual}
@@ -2944,11 +3214,14 @@ export function App() {
               jogadores={bootstrap.jogadores}
               tecnicos={bootstrap.tecnicos}
               clubes={bootstrap.clubes}
+              agenda={bootstrap.agenda}
               clubesPorId={clubesPorId}
               clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
               jogadoresVendidosSet={jogadoresVendidosSet}
               transferenciasMercado={transferenciasMercado}
+              sumulasSalvas={sumulasSalvas}
+              jogosDesmarcados={jogosDesmarcados}
               edicoesSalvas={edicoesJogadores}
               edicoesTecnicosSalvas={edicoesTecnicos}
               rodadaAtual={rodadaAtualAtiva}
@@ -2960,6 +3233,8 @@ export function App() {
               onAtualizarDisponibilidade={handleAtualizarDisponibilidade}
               onCriarTransferenciaMercado={handleCriarTransferenciaMercado}
               onCancelarTransferenciaMercado={handleCancelarTransferenciaMercado}
+              onSalvarSumula={handleSalvarSumula}
+              onAlternarValidadeJogoCalendario={handleAlternarValidadeJogoCalendario}
               onSalvarEdicao={handleSalvarEdicaoJogador}
               onSalvarEdicaoTecnico={handleSalvarEdicaoTecnico}
               onSalvarPosicaoEmMassa={handleSalvarPosicaoEmMassa}
