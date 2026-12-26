@@ -214,8 +214,10 @@ def _garantir_schema(con: duckdb.DuckDBPyConnection) -> None:
             id_clube_destino BIGINT,
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
             criado_em TIMESTAMP,
-            cancelado_em TIMESTAMP
+            cancelado_em TIMESTAMP,
+            jogador_json VARCHAR
         );
+        ALTER TABLE resenha_fc_mercado_transferencias ADD COLUMN IF NOT EXISTS jogador_json VARCHAR;
         CREATE TABLE IF NOT EXISTS resenha_fc_sumulas (
             id_registro VARCHAR PRIMARY KEY,
             temporada INTEGER NOT NULL,
@@ -2147,6 +2149,8 @@ class CriarTransferenciaMercadoBody(BaseModel):
     idClubeOrigem: int | None = Field(default=None)
     tipo: str = Field(..., min_length=6, max_length=12)  # 'nacional' | 'vendido'
     idClubeDestino: int | None = Field(default=None)
+    precoInicialOverride: float | None = Field(default=None, ge=1.0, le=30.0)
+    jogadorSnapshot: dict[str, Any] | None = Field(default=None)
 
 
 class GolSumulaItem(BaseModel):
@@ -3644,6 +3648,589 @@ def apurar_rodada_todos_usuarios(
 
 # ==================== MERCADO DE TRANSFERÊNCIAS (TABELA ISOLADA RESENHA FC) ====================
 
+BOOTSTRAP_2027_PATH = APP_ROOT / "public" / "data" / "bootstrap-2027.json"
+_CACHE_BENCHMARK_PRECO: dict[int, tuple[dict[str, float], dict[str, list[float]]]] = {}
+
+MAPA_POSICAO_GLOBAL = {
+    "Goleiro": "GOL",
+    "Defensor": "DEF",
+    "Meio-campista": "MEI",
+    "Atacante": "ATA",
+}
+
+LIGAS_NIVEL_A = {
+    "brasileiro",
+    "brasileirão",
+    "inglês",
+    "espanhol",
+    "italiano",
+    "alemão",
+    "francês",
+    "liga dos campeões",
+    "libertadores",
+    "europa league",
+}
+
+
+def _carregar_benchmark_posicao(temporada: int) -> tuple[dict[str, float], dict[str, list[float]]]:
+    chave = 2027 if int(temporada) >= 2027 else 2026
+    if chave in _CACHE_BENCHMARK_PRECO:
+        return _CACHE_BENCHMARK_PRECO[chave]
+
+    caminho = BOOTSTRAP_2027_PATH if chave == 2027 and BOOTSTRAP_2027_PATH.is_file() else BOOTSTRAP_PATH
+    notas_por_pos: dict[str, list[float]] = {"GOL": [], "DEF": [], "MEI": [], "ATA": []}
+    if caminho.is_file():
+        try:
+            boot = json.loads(caminho.read_text(encoding="utf-8"))
+            for j in boot.get("jogadores", []):
+                pos = str(j.get("posicao") or "MEI")
+                orig = j.get("origemPreco") or {}
+                nota = orig.get("notaAjustada")
+                if nota is None:
+                    nota = orig.get("mediaBruta")
+                if nota is not None and pos in notas_por_pos:
+                    notas_por_pos[pos].append(float(nota))
+        except Exception:
+            pass
+
+    medias_fallback = {"GOL": 4.2, "DEF": 3.8, "MEI": 3.6, "ATA": 4.0}
+    medias_por_pos: dict[str, float] = {}
+    for pos, arr in notas_por_pos.items():
+        if arr:
+            arr.sort()
+            medias_por_pos[pos] = sum(arr) / len(arr)
+        else:
+            medias_por_pos[pos] = medias_fallback[pos]
+
+    _CACHE_BENCHMARK_PRECO[chave] = (medias_por_pos, notas_por_pos)
+    return medias_por_pos, notas_por_pos
+
+
+def _fator_liga_global(campeonato: str | None) -> float:
+    nome = (campeonato or "").strip().lower()
+    if not nome:
+        return 0.82
+    if nome in LIGAS_NIVEL_A:
+        return 1.0
+    if (
+        " b" in nome
+        or "série b" in nome
+        or "serie b" in nome
+        or "série c" in nome
+        or "divisão" in nome
+        or "j2" in nome
+        or "j3" in nome
+        or "ligue 2" in nome
+        or "league 2" in nome
+        or "2." in nome
+        or "segunda" in nome
+        or "championship" in nome
+    ):
+        return 0.78
+    if "estadual" in nome or "paulista" in nome or "carioca" in nome or "gaúcho" in nome or "mineiro" in nome:
+        return 0.78
+    return 0.85
+
+
+def _pontuar_partida_resenha_py(pos: str, row: tuple[Any, ...]) -> float:
+    """Calcula a pontuação de uma partida na regra oficial do Resenha FC."""
+    minutos = int(row[0] or 0)
+    if minutos <= 0:
+        return 0.0
+    gols = int(row[1] or 0)
+    ass = int(row[2] or 0)
+    trave = int(row[3] or 0)
+    fin_gol = max(0, int(row[4] or 0) - gols)
+    fin_fora = int(row[5] or 0)
+    f_sof = int(row[6] or 0)
+    p_sof = int(row[7] or 0)
+    des = int(row[8] if row[8] is not None else (row[9] or 0))
+    gs = int(row[10] or 0)
+    def_tot = int(row[11] or 0)
+    def_dif_raw = int(row[12] or 0)
+    pen_def = max(0, int(row[13] or 0))
+    pen_perd = int(row[14] or 0)
+    imp = int(row[15] or 0)
+    gc = int(row[16] or 0)
+    f_com = int(row[17] or 0)
+    p_com = int(row[18] or 0)
+    tot_pass = int(row[19] or 0)
+    pass_cert = int(row[20] or 0)
+    pass_err = max(0, tot_pass - pass_cert)
+
+    pts = (
+        gols * 10.0
+        + ass * 5.0
+        + trave * 3.0
+        + fin_gol * 1.0
+        + fin_fora * 0.5
+        + f_sof * 0.5
+        + p_sof * 1.0
+        + des * 1.5
+        - pen_perd * 5.0
+        - imp * 0.1
+        - gc * 3.0
+        - f_com * 0.3
+        - p_com * 2.0
+        - pass_err * 0.1
+    )
+
+    if pos in ("GOL", "DEF") and gs == 0:
+        pts += 5.0 if minutos >= 11 else 2.0
+
+    if pos == "GOL":
+        def_nao_pen = max(0, def_tot - pen_def)
+        def_dif = min(def_nao_pen, max(0, def_dif_raw))
+        def_sim = max(0, def_nao_pen - def_dif)
+        pts += pen_def * 10.0 + def_dif * 3.0 + def_sim * 1.0 - gs * 1.0
+
+    return round(pts, 2)
+
+
+def _calcular_precificacao_jogador_global_db(
+    con: duckdb.DuckDBPyConnection, id_jogador: int, temporada: int = 2027
+) -> dict[str, Any]:
+    j_row = con.execute(
+        "SELECT id_jogador, nome_jogador, url_foto FROM jogadores WHERE id_jogador = ?",
+        [int(id_jogador)],
+    ).fetchone()
+
+    partidas = con.execute(
+        """
+        SELECT
+            e.minutos_jogados, e.gols, e.assistencias, e.bolas_na_trave,
+            e.finalizacoes_no_gol, e.finalizacoes_fora, e.faltas_sofridas,
+            e.penaltis_sofridos, e.desarmes_ganhos, e.total_desarmes,
+            e.gols_sofridos, e.defesas_goleiro, e.defesas_dentro_area,
+            e.penaltis_defendidos, e.penaltis_perdidos, e.impedimentos,
+            e.gols_contra, e.faltas_cometidas, e.penaltis_cometidos,
+            e.total_passes, e.passes_certos,
+            e.posicao, e.temporada, e.campeonato, e.id_clube,
+            c.clube, c.pais, c.url_escudo, e.nome_jogador
+        FROM estatisticas_jogadores e
+        LEFT JOIN clubes c ON c.id_clube = e.id_clube
+        WHERE e.id_jogador = ?
+          AND COALESCE(e.minutos_jogados, 0) > 0
+        ORDER BY e.data_partida DESC, e.id_jogo DESC
+        LIMIT 80
+        """,
+        [int(id_jogador)],
+    ).fetchall()
+
+    if not j_row and not partidas:
+        raise HTTPException(status_code=404, detail="Jogador não encontrado na base cadastrada.")
+
+    nome = str(j_row[1]).strip() if j_row and j_row[1] else str(partidas[0][28] or f"Jogador #{id_jogador}").strip()
+    url_foto = str(j_row[2]) if j_row and j_row[2] else None
+    pos_raw = str(partidas[0][21] or "") if partidas else ""
+    pos = MAPA_POSICAO_GLOBAL.get(pos_raw, "MEI")
+    id_clube_atual = int(partidas[0][24]) if partidas and partidas[0][24] is not None else None
+    nome_clube_atual = str(partidas[0][25]) if partidas and partidas[0][25] else None
+    pais_clube_atual = str(partidas[0][26]) if partidas and partidas[0][26] else None
+    escudo_clube_atual = str(partidas[0][27]) if partidas and partidas[0][27] else None
+
+    medias_por_pos, notas_por_pos = _carregar_benchmark_posicao(temporada)
+    media_pos = medias_por_pos.get(pos, 3.8)
+    dist_pos = notas_por_pos.get(pos, [])
+
+    if not partidas:
+        preco_sem_hist = round(3.0 + 17.0 * (0.35 ** 2), 2)
+        return {
+            "id": int(id_jogador),
+            "nome": nome,
+            "posicao": pos,
+            "urlFoto": url_foto,
+            "idClubeOrigem": id_clube_atual,
+            "nomeClubeOrigem": nome_clube_atual,
+            "paisClubeOrigem": pais_clube_atual,
+            "urlEscudoClubeOrigem": escudo_clube_atual,
+            "precoInicial": preco_sem_hist,
+            "origemPreco": {
+                "origem": "sem_historico",
+                "temporadaUsada": None,
+                "jogos": 0,
+                "somaPontosBruta": 0.0,
+                "mediaBruta": None,
+                "notaAjustada": None,
+                "percentil": 0.35,
+            },
+            "resumoHistorico": {
+                "campeonatoBase": None,
+                "fatorLiga": 1.0,
+                "gols": 0,
+                "assistencias": 0,
+                "desarmes": 0,
+                "minutos": 0,
+            },
+            "historico": [],
+        }
+
+    por_temp: dict[str, dict[str, Any]] = {}
+    selecionadas_base: list[tuple[Any, ...]] = []
+    temp_mais_recente = str(partidas[0][22] or "")
+
+    for row in partidas:
+        t_str = str(row[22] or "")
+        camp = str(row[23] or "")
+        pos_row = MAPA_POSICAO_GLOBAL.get(str(row[21] or ""), pos)
+        pts = _pontuar_partida_resenha_py(pos_row, row)
+        reg = por_temp.setdefault(
+            t_str,
+            {
+                "temporadaStr": t_str,
+                "campeonatos": {},
+                "jogos": 0,
+                "minutos": 0,
+                "gols": 0,
+                "assistencias": 0,
+                "desarmes": 0,
+                "somaPontos": 0.0,
+            },
+        )
+        reg["jogos"] += 1
+        reg["minutos"] += int(row[0] or 0)
+        reg["gols"] += int(row[1] or 0)
+        reg["assistencias"] += int(row[2] or 0)
+        reg["desarmes"] += int(row[8] if row[8] is not None else (row[9] or 0))
+        reg["somaPontos"] += pts
+        reg["campeonatos"][camp] = reg["campeonatos"].get(camp, 0) + 1
+
+        if t_str == temp_mais_recente:
+            selecionadas_base.append((row, pts, camp))
+
+    if len(selecionadas_base) < 8:
+        selecionadas_base = []
+        for row in partidas[:30]:
+            pos_row = MAPA_POSICAO_GLOBAL.get(str(row[21] or ""), pos)
+            pts = _pontuar_partida_resenha_py(pos_row, row)
+            selecionadas_base.append((row, pts, str(row[23] or "")))
+
+    jogos_base = len(selecionadas_base)
+    soma_bruta = sum(x[1] for x in selecionadas_base)
+    media_bruta = soma_bruta / max(1, jogos_base)
+
+    soma_convertida = sum(x[1] * _fator_liga_global(x[2]) for x in selecionadas_base)
+    camp_cont: dict[str, int] = {}
+    for _, _, c_nome in selecionadas_base:
+        camp_cont[c_nome] = camp_cont.get(c_nome, 0) + 1
+    camp_principal = max(camp_cont.items(), key=lambda kv: kv[1])[0] if camp_cont else None
+    fator_medio = (
+        round((soma_convertida / soma_bruta), 2)
+        if abs(soma_bruta) > 0.01
+        else _fator_liga_global(camp_principal)
+    )
+
+    nota_ajustada = (soma_convertida + 5.0 * media_pos) / (jogos_base + 5.0)
+
+    if dist_pos:
+        superados = sum(1 for v in dist_pos if v < nota_ajustada)
+        p = round(min(1.0, max(0.0, superados / max(1, len(dist_pos)))), 4)
+    else:
+        p = round(min(1.0, max(0.0, (nota_ajustada - 1.0) / 8.0)), 4)
+
+    preco_inicial = round(min(20.0, max(3.0, 3.0 + 17.0 * p * p)), 2)
+
+    m_ano = re.search(r"(\d{4})", temp_mais_recente)
+    temp_num = int(m_ano.group(1)) if m_ano else None
+
+    historico_lista: list[dict[str, Any]] = []
+    for t_key, info in sorted(por_temp.items(), key=lambda kv: kv[0], reverse=True)[:4]:
+        m_t = re.search(r"(\d{4})", t_key)
+        t_int = int(m_t.group(1)) if m_t else (temp_num or 2026)
+        c_top = max(info["campeonatos"].items(), key=lambda kv: kv[1])[0] if info["campeonatos"] else ""
+        div = "B" if (" b" in c_top.lower() or "série b" in c_top.lower()) else "A"
+        historico_lista.append(
+            {
+                "temporada": t_int,
+                "divisao": div,
+                "jogos": int(info["jogos"]),
+                "minutos": int(info["minutos"]),
+                "gols": int(info["gols"]),
+                "assistencias": int(info["assistencias"]),
+                "desarmes": int(info["desarmes"]),
+                "somaPontos": round(float(info["somaPontos"]), 2),
+                "mediaPontos": round(float(info["somaPontos"]) / max(1, int(info["jogos"])), 2),
+            }
+        )
+
+    gols_base = sum(int(x[0][1] or 0) for x in selecionadas_base)
+    ass_base = sum(int(x[0][2] or 0) for x in selecionadas_base)
+    des_base = sum(int(x[0][8] if x[0][8] is not None else (x[0][9] or 0)) for x in selecionadas_base)
+    min_base = sum(int(x[0][0] or 0) for x in selecionadas_base)
+
+    return {
+        "id": int(id_jogador),
+        "nome": nome,
+        "posicao": pos,
+        "urlFoto": url_foto,
+        "idClubeOrigem": id_clube_atual,
+        "nomeClubeOrigem": nome_clube_atual,
+        "paisClubeOrigem": pais_clube_atual,
+        "urlEscudoClubeOrigem": escudo_clube_atual,
+        "precoInicial": preco_inicial,
+        "origemPreco": {
+            "origem": "anterior_a" if _fator_liga_global(camp_principal) >= 0.85 else "anterior_b",
+            "temporadaUsada": temp_num,
+            "jogos": jogos_base,
+            "somaPontosBruta": round(soma_bruta, 2),
+            "mediaBruta": round(media_bruta, 2),
+            "notaAjustada": round(nota_ajustada, 2),
+            "percentil": p,
+        },
+        "resumoHistorico": {
+            "campeonatoBase": camp_principal,
+            "fatorLiga": fator_medio,
+            "gols": gols_base,
+            "assistencias": ass_base,
+            "desarmes": des_base,
+            "minutos": min_base,
+        },
+        "historico": historico_lista,
+    }
+
+
+@app.get("/api/mercado/global/paises")
+def listar_paises_mercado_global() -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        rows = con.execute(
+            """
+            SELECT pais, COUNT(*) AS qtd
+            FROM clubes
+            WHERE pais IS NOT NULL AND TRIM(pais) <> ''
+            GROUP BY pais
+            ORDER BY CASE WHEN pais = 'Brasil' THEN 0 ELSE 1 END, pais ASC
+            """
+        ).fetchall()
+    return {
+        "ok": True,
+        "paises": [{"pais": str(r[0]), "totalClubes": int(r[1])} for r in rows],
+    }
+
+
+@app.get("/api/mercado/global/clubes")
+def buscar_clubes_mercado_global(
+    q: str = Query(default="", max_length=80),
+    pais: str = Query(default="", max_length=60),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any]:
+    q_limpo = q.strip()
+    pais_limpo = pais.strip()
+    with _LOCK:
+        con = get_con()
+        conds: list[str] = ["clube IS NOT NULL AND TRIM(clube) <> ''"]
+        params: list[Any] = []
+        if pais_limpo:
+            conds.append("strip_accents(lower(coalesce(pais, ''))) = strip_accents(lower(?))")
+            params.append(pais_limpo)
+        if q_limpo:
+            conds.append(
+                "(strip_accents(lower(clube)) LIKE strip_accents(lower(?)) OR strip_accents(lower(coalesce(pais, ''))) LIKE strip_accents(lower(?)))"
+            )
+            like = f"%{q_limpo}%"
+            params.extend([like, like])
+        where_sql = " AND ".join(conds)
+        rows = con.execute(
+            f"""
+            SELECT id_clube, clube, pais, url_escudo
+            FROM clubes
+            WHERE {where_sql}
+            ORDER BY CASE WHEN pais = 'Brasil' THEN 0 ELSE 1 END, clube ASC
+            LIMIT ?
+            """,
+            [*params, int(limit)],
+        ).fetchall()
+    return {
+        "ok": True,
+        "clubes": [
+            {
+                "id": int(r[0]),
+                "nome": str(r[1]),
+                "pais": str(r[2]) if r[2] else "",
+                "urlEscudo": str(r[3]) if r[3] else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.get("/api/mercado/global/jogadores")
+def buscar_jogadores_mercado_global(
+    q: str = Query(default="", max_length=80),
+    idClube: int = Query(default=0, ge=0),
+    pais: str = Query(default="", max_length=60),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> dict[str, Any]:
+    q_limpo = q.strip()
+    pais_limpo = pais.strip()
+    if not q_limpo and idClube == 0 and not pais_limpo:
+        return {"ok": True, "jogadores": []}
+
+    with _LOCK:
+        con = get_con()
+        if idClube > 0:
+            params: list[Any] = [int(idClube)]
+            filtro_nome = ""
+            if q_limpo:
+                filtro_nome = "AND strip_accents(lower(COALESCE(j.nome_jogador, u.nome_jogador))) LIKE strip_accents(lower(?))"
+                params.append(f"%{q_limpo}%")
+            rows = con.execute(
+                f"""
+                WITH ult AS (
+                    SELECT
+                        e.id_jogador, e.id_clube, e.nome_jogador, e.posicao,
+                        e.temporada, e.campeonato, e.data_partida,
+                        ROW_NUMBER() OVER (PARTITION BY e.id_jogador ORDER BY e.data_partida DESC, e.id_jogo DESC) AS rn
+                    FROM estatisticas_jogadores e
+                    WHERE e.id_clube = ?
+                )
+                SELECT
+                    u.id_jogador,
+                    COALESCE(j.nome_jogador, u.nome_jogador) AS nome,
+                    j.url_foto,
+                    u.posicao,
+                    u.id_clube,
+                    c.clube,
+                    c.pais,
+                    c.url_escudo,
+                    u.temporada,
+                    u.campeonato
+                FROM ult u
+                LEFT JOIN jogadores j ON j.id_jogador = u.id_jogador
+                LEFT JOIN clubes c ON c.id_clube = u.id_clube
+                WHERE u.rn = 1
+                  {filtro_nome}
+                ORDER BY u.data_partida DESC, nome ASC
+                LIMIT ?
+                """,
+                [*params, int(limit)],
+            ).fetchall()
+        elif q_limpo:
+            like = f"%{q_limpo}%"
+            if pais_limpo:
+                rows = con.execute(
+                    """
+                    WITH candidatos AS (
+                        SELECT id_jogador, nome_jogador, url_foto
+                        FROM jogadores
+                        WHERE strip_accents(lower(nome_jogador)) LIKE strip_accents(lower(?))
+                        LIMIT 400
+                    ),
+                    ult AS (
+                        SELECT
+                            e.id_jogador, e.id_clube, e.posicao, e.temporada, e.campeonato, e.data_partida,
+                            ROW_NUMBER() OVER (PARTITION BY e.id_jogador ORDER BY e.data_partida DESC, e.id_jogo DESC) AS rn
+                        FROM estatisticas_jogadores e
+                        JOIN candidatos cand ON cand.id_jogador = e.id_jogador
+                    )
+                    SELECT
+                        cand.id_jogador, cand.nome_jogador, cand.url_foto,
+                        u.posicao, u.id_clube, c.clube, c.pais, c.url_escudo,
+                        u.temporada, u.campeonato
+                    FROM candidatos cand
+                    JOIN ult u ON u.id_jogador = cand.id_jogador AND u.rn = 1
+                    JOIN clubes c ON c.id_clube = u.id_clube
+                    WHERE strip_accents(lower(coalesce(c.pais, ''))) = strip_accents(lower(?))
+                    ORDER BY u.data_partida DESC, cand.nome_jogador ASC
+                    LIMIT ?
+                    """,
+                    [like, pais_limpo, int(limit)],
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    """
+                    WITH candidatos AS (
+                        SELECT id_jogador, nome_jogador, url_foto
+                        FROM jogadores
+                        WHERE strip_accents(lower(nome_jogador)) LIKE strip_accents(lower(?))
+                        LIMIT 300
+                    ),
+                    ult AS (
+                        SELECT
+                            e.id_jogador, e.id_clube, e.posicao, e.temporada, e.campeonato, e.data_partida,
+                            ROW_NUMBER() OVER (PARTITION BY e.id_jogador ORDER BY e.data_partida DESC, e.id_jogo DESC) AS rn
+                        FROM estatisticas_jogadores e
+                        JOIN candidatos cand ON cand.id_jogador = e.id_jogador
+                    )
+                    SELECT
+                        cand.id_jogador, cand.nome_jogador, cand.url_foto,
+                        u.posicao, u.id_clube, c.clube, c.pais, c.url_escudo,
+                        u.temporada, u.campeonato
+                    FROM candidatos cand
+                    LEFT JOIN ult u ON u.id_jogador = cand.id_jogador AND u.rn = 1
+                    LEFT JOIN clubes c ON c.id_clube = u.id_clube
+                    ORDER BY COALESCE(u.data_partida, DATE '1900-01-01') DESC, cand.nome_jogador ASC
+                    LIMIT ?
+                    """,
+                    [like, int(limit)],
+                ).fetchall()
+        else:
+            rows = con.execute(
+                """
+                WITH clubes_pais AS (
+                    SELECT id_clube, clube, pais, url_escudo
+                    FROM clubes
+                    WHERE strip_accents(lower(coalesce(pais, ''))) = strip_accents(lower(?))
+                ),
+                ult AS (
+                    SELECT
+                        e.id_jogador, e.id_clube, e.nome_jogador, e.posicao,
+                        e.temporada, e.campeonato, e.data_partida,
+                        ROW_NUMBER() OVER (PARTITION BY e.id_jogador ORDER BY e.data_partida DESC, e.id_jogo DESC) AS rn
+                    FROM estatisticas_jogadores e
+                    JOIN clubes_pais cp ON cp.id_clube = e.id_clube
+                )
+                SELECT
+                    u.id_jogador,
+                    COALESCE(j.nome_jogador, u.nome_jogador) AS nome,
+                    j.url_foto,
+                    u.posicao,
+                    u.id_clube,
+                    cp.clube,
+                    cp.pais,
+                    cp.url_escudo,
+                    u.temporada,
+                    u.campeonato
+                FROM ult u
+                JOIN clubes_pais cp ON cp.id_clube = u.id_clube
+                LEFT JOIN jogadores j ON j.id_jogador = u.id_jogador
+                WHERE u.rn = 1
+                ORDER BY u.data_partida DESC, nome ASC
+                LIMIT ?
+                """,
+                [pais_limpo, int(limit)],
+            ).fetchall()
+
+    return {
+        "ok": True,
+        "jogadores": [
+            {
+                "id": int(r[0]),
+                "nome": str(r[1] or f"Jogador #{r[0]}"),
+                "urlFoto": str(r[2]) if r[2] else None,
+                "posicao": MAPA_POSICAO_GLOBAL.get(str(r[3] or ""), "MEI"),
+                "idClubeAtual": int(r[4]) if r[4] is not None else None,
+                "nomeClubeAtual": str(r[5]) if r[5] else None,
+                "paisClubeAtual": str(r[6]) if r[6] else None,
+                "urlEscudoClubeAtual": str(r[7]) if r[7] else None,
+                "ultimaTemporada": str(r[8]) if r[8] else None,
+                "ultimoCampeonato": str(r[9]) if r[9] else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.get("/api/mercado/global/jogador/{id_jogador}/precificacao")
+def obter_precificacao_jogador_global(
+    id_jogador: int,
+    temporada: int = Query(default=2027, ge=2020, le=2035),
+) -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        dados = _calcular_precificacao_jogador_global_db(con, id_jogador, temporada)
+    return {"ok": True, "temporada": int(temporada), "jogador": dados}
+
 
 def _listar_transferencias_mercado_db(
     con: duckdb.DuckDBPyConnection, temporada: int = 2026
@@ -3660,7 +4247,8 @@ def _listar_transferencias_mercado_db(
             id_clube_destino,
             ativo,
             CAST(criado_em AS VARCHAR),
-            CAST(cancelado_em AS VARCHAR)
+            CAST(cancelado_em AS VARCHAR),
+            jogador_json
         FROM resenha_fc_mercado_transferencias
         WHERE temporada = ?
         ORDER BY criado_em DESC, id_transferencia DESC
@@ -3669,6 +4257,7 @@ def _listar_transferencias_mercado_db(
     ).fetchall()
     out: list[dict[str, Any]] = []
     for r in rows:
+        snap = _safe_json_loads(r[10], None) if len(r) > 10 and r[10] else None
         out.append(
             {
                 "idTransferencia": str(r[0]),
@@ -3681,6 +4270,7 @@ def _listar_transferencias_mercado_db(
                 "ativo": bool(r[7]),
                 "criadoEm": str(r[8]) if r[8] else None,
                 "canceladoEm": str(r[9]) if r[9] else None,
+                "jogadorSnapshot": snap if isinstance(snap, dict) else None,
             }
         )
     return out
@@ -3735,13 +4325,38 @@ def criar_transferencia_mercado(
 
     with _LOCK:
         con = get_con()
+        snap_final: dict[str, Any] | None = (
+            dict(body.jogadorSnapshot) if isinstance(body.jogadorSnapshot, dict) else None
+        )
+        if tipo == "nacional" and (snap_final is None or snap_final.get("precoInicial") is None):
+            try:
+                calc = _calcular_precificacao_jogador_global_db(
+                    con, int(body.idJogador), int(body.temporada)
+                )
+                if snap_final is None:
+                    snap_final = calc
+                else:
+                    for k_c, v_c in calc.items():
+                        snap_final.setdefault(k_c, v_c)
+            except Exception:
+                pass
+
+        if snap_final is not None and body.precoInicialOverride is not None:
+            snap_final["precoInicial"] = round(float(body.precoInicialOverride), 2)
+
+        snap_json_str = (
+            json.dumps(snap_final, ensure_ascii=False, separators=(",", ":"))
+            if snap_final is not None
+            else None
+        )
+
         con.execute(
             """
             INSERT INTO resenha_fc_mercado_transferencias (
                 id_transferencia, temporada, rodada_efetiva, id_jogador,
-                id_clube_origem, tipo, id_clube_destino, ativo, criado_em, cancelado_em
+                id_clube_origem, tipo, id_clube_destino, ativo, criado_em, cancelado_em, jogador_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, TRUE, ?, NULL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, TRUE, ?, NULL, ?)
             """,
             [
                 id_tr,
@@ -3752,6 +4367,7 @@ def criar_transferencia_mercado(
                 tipo,
                 destino,
                 agora,
+                snap_json_str,
             ],
         )
         itens = _listar_transferencias_mercado_db(con, body.temporada)

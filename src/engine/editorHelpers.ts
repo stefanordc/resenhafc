@@ -1,4 +1,11 @@
-import type { JogadorCatalogo, PartidaAgenda, PosicaoDetalhada } from './types';
+import type {
+  HistoricoBasePreco,
+  JogadorCatalogo,
+  PartidaAgenda,
+  Posicao,
+  PosicaoDetalhada,
+  ResumoTemporadaHistorica,
+} from './types';
 
 export type StatusDisponibilidade = 'disponivel' | 'suspenso' | 'lesionado';
 export type StatusIndisponivel = 'suspenso' | 'lesionado';
@@ -12,6 +19,28 @@ export interface RegistroIndisponibilidade {
   atualizadoEm?: string | null;
 }
 
+export interface JogadorSnapshotTransferencia {
+  id: number;
+  nome: string;
+  posicao: Posicao;
+  urlFoto?: string | null;
+  idClubeOrigem?: number | null;
+  nomeClubeOrigem?: string | null;
+  paisClubeOrigem?: string | null;
+  urlEscudoClubeOrigem?: string | null;
+  precoInicial: number;
+  origemPreco?: HistoricoBasePreco;
+  resumoHistorico?: {
+    campeonatoBase?: string | null;
+    fatorLiga?: number;
+    gols?: number;
+    assistencias?: number;
+    desarmes?: number;
+    minutos?: number;
+  };
+  historico?: ResumoTemporadaHistorica[];
+}
+
 export interface TransferenciaMercadoRegistro {
   idTransferencia: string;
   temporada: number;
@@ -23,6 +52,96 @@ export interface TransferenciaMercadoRegistro {
   ativo: boolean;
   criadoEm?: string | null;
   canceladoEm?: string | null;
+  jogadorSnapshot?: JogadorSnapshotTransferencia | null;
+}
+
+/**
+ * Incorpora ao catálogo da temporada jogadores contratados de clubes externos
+ * (de qualquer país/liga cadastrada) por meio de transferências ativas do Mercado,
+ * já com a precificação inicial calculada com base no histórico do jogador.
+ */
+export function incorporarJogadoresImportadosNoCatalogo(params: {
+  jogadoresBase: JogadorCatalogo[];
+  transferencias: TransferenciaMercadoRegistro[];
+  rodadaAtual: number;
+}): {
+  jogadoresCompletos: JogadorCatalogo[];
+  precosImportados: Record<number, number>;
+} {
+  const { jogadoresBase, transferencias, rodadaAtual } = params;
+  const existentes = new Set(jogadoresBase.map((j) => j.id));
+  const extras: JogadorCatalogo[] = [];
+  const precosImportados: Record<number, number> = {};
+
+  const ativasOrdenadas = [...transferencias]
+    .filter((t) => t.ativo && t.rodadaEfetiva <= rodadaAtual)
+    .sort((a, b) => {
+      if (a.rodadaEfetiva !== b.rodadaEfetiva) return a.rodadaEfetiva - b.rodadaEfetiva;
+      return (a.criadoEm ?? '').localeCompare(b.criadoEm ?? '');
+    });
+
+  const porIdExtra = new Map<number, JogadorCatalogo>();
+  for (const tr of ativasOrdenadas) {
+    if (existentes.has(tr.idJogador)) continue;
+    if (tr.tipo === 'vendido') {
+      porIdExtra.delete(tr.idJogador);
+      delete precosImportados[tr.idJogador];
+      continue;
+    }
+    if (tr.tipo === 'nacional' && tr.idClubeDestino !== null && tr.jogadorSnapshot) {
+      const snap = tr.jogadorSnapshot;
+      const preco =
+        typeof snap.precoInicial === 'number' && Number.isFinite(snap.precoInicial)
+          ? snap.precoInicial
+          : 5.08;
+      const pos: Posicao =
+        snap.posicao === 'GOL' || snap.posicao === 'DEF' || snap.posicao === 'MEI' || snap.posicao === 'ATA'
+          ? snap.posicao
+          : 'MEI';
+      const existenteExtra = porIdExtra.get(tr.idJogador);
+      const clubesTemp = existenteExtra?.clubesTemporada
+        ? Array.from(new Set([...existenteExtra.clubesTemporada, tr.idClubeDestino]))
+        : [tr.idClubeDestino];
+      porIdExtra.set(tr.idJogador, {
+        id: tr.idJogador,
+        nome: snap.nome || `Jogador #${tr.idJogador}`,
+        nomeOriginal: snap.nome || `Jogador #${tr.idJogador}`,
+        posicao: pos,
+        posicaoOriginal: pos,
+        posicaoDetalhada: pos,
+        idClubeInicial: tr.idClubeDestino,
+        clubesTemporada: clubesTemp,
+        urlFoto: snap.urlFoto ?? null,
+        precoInicial: preco,
+        origemPreco: snap.origemPreco ?? {
+          origem: 'sem_historico',
+          temporadaUsada: null,
+          jogos: 0,
+          somaPontosBruta: 0,
+          mediaBruta: null,
+          notaAjustada: null,
+          percentil: 0.35,
+        },
+        historico: snap.historico ?? [],
+      });
+      precosImportados[tr.idJogador] = preco;
+    }
+  }
+
+  for (const jog of porIdExtra.values()) {
+    extras.push(jog);
+  }
+
+  if (extras.length === 0) {
+    return { jogadoresCompletos: jogadoresBase, precosImportados };
+  }
+
+  return {
+    jogadoresCompletos: [...jogadoresBase, ...extras].sort((a, b) =>
+      a.nome.localeCompare(b.nome, 'pt-BR')
+    ),
+    precosImportados,
+  };
 }
 
 export interface ResultadoTransferenciasMercado {

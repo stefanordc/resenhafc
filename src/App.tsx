@@ -64,10 +64,12 @@ import {
   aplicarEdicoesNaAgenda,
   aplicarTransferenciasMercado,
   calcularClubesRemovidosDaRodada,
+  incorporarJogadoresImportadosNoCatalogo,
   mercadoEstaFechadoPorConfig,
   type CalendarioEdicaoJogo,
   type CartaoSumulaRegistro,
   type GolSumulaRegistro,
+  type JogadorSnapshotTransferencia,
   type JogoDesmarcadoCalendario,
   type MercadoConfigRodada,
   type RegistroIndisponibilidade,
@@ -1174,14 +1176,44 @@ export function App() {
     };
   }, [rodadasFaltandoKey, buscarDadosRodada]);
 
+  // Incorpora jogadores contratados de clubes externos (de qualquer país do mundo) com precificação histórica
+  const { jogadoresCatalogoEfetivo, precosImportados } = useMemo(() => {
+    const { jogadoresCompletos, precosImportados: precosImp } =
+      incorporarJogadoresImportadosNoCatalogo({
+        jogadoresBase: bootstrap?.jogadores ?? [],
+        transferencias: transferenciasMercado,
+        rodadaAtual: rodadaAtualAtiva,
+      });
+    const comEdicoes = jogadoresCompletos.map((j) => {
+      const ed = edicoesJogadores[j.id];
+      if (!ed) return j;
+      const posDet = ed.posicaoExibicao;
+      return {
+        ...j,
+        nome: ed.nomeExibicao || j.nomeOriginal || j.nome,
+        posicaoDetalhada: posDet,
+        posicao: posicaoEfetiva(posDet),
+      };
+    });
+    return { jogadoresCatalogoEfetivo: comEdicoes, precosImportados: precosImp };
+  }, [bootstrap?.jogadores, transferenciasMercado, rodadaAtualAtiva, edicoesJogadores]);
+
+  const precosJogadoresEfetivos = useMemo<Record<number, number>>(
+    () => ({
+      ...precosImportados,
+      ...(estado?.precosJogadores ?? {}),
+    }),
+    [precosImportados, estado?.precosJogadores]
+  );
+
   // Mapas rápidos em memória (<1ms)
   const clubesPorId = useMemo(
     () => new Map((bootstrap?.clubes ?? []).map((c) => [c.id, c])),
     [bootstrap]
   );
   const jogadoresPorId = useMemo(
-    () => new Map((bootstrap?.jogadores ?? []).map((j) => [j.id, j])),
-    [bootstrap]
+    () => new Map(jogadoresCatalogoEfetivo.map((j) => [j.id, j])),
+    [jogadoresCatalogoEfetivo]
   );
   const tecnicosPorId = useMemo(
     () => new Map((bootstrap?.tecnicos ?? []).map((t) => [t.id, t])),
@@ -1233,11 +1265,11 @@ export function App() {
     });
   }, [bootstrap, rodadaAtualAtiva, estado?.clubesAtuaisTecnicos, clubesRemovidosRodadaSet]);
   const posicaoPorJogador = useMemo(
-    () => new Map((bootstrap?.jogadores ?? []).map((j) => [j.id, j.posicao])),
-    [bootstrap]
+    () => new Map(jogadoresCatalogoEfetivo.map((j) => [j.id, j.posicao])),
+    [jogadoresCatalogoEfetivo]
   );
 
-  // Aplica transferências manuais do Mercado (nacional e vendido) sem alterar histórico anterior
+  // Aplica transferências manuais do Mercado (nacional, internacional e vendido) sem alterar histórico anterior
   const { clubesEfetivosJogadores, jogadoresVendidosSet } = useMemo(
     () =>
       aplicarTransferenciasMercado({
@@ -1251,28 +1283,28 @@ export function App() {
   // Jogadores ativos no mercado da rodada (exclui vendidos e clubes de jogos retirados no Calendário)
   const jogadoresAtivosMercado = useMemo(
     () =>
-      (bootstrap?.jogadores ?? []).filter((j) => {
+      jogadoresCatalogoEfetivo.filter((j) => {
         if (jogadoresVendidosSet.has(j.id)) return false;
         const cid = clubesEfetivosJogadores[j.id] ?? j.idClubeInicial;
         return !clubesRemovidosRodadaSet.has(cid);
       }),
-    [bootstrap, jogadoresVendidosSet, clubesEfetivosJogadores, clubesRemovidosRodadaSet]
+    [jogadoresCatalogoEfetivo, jogadoresVendidosSet, clubesEfetivosJogadores, clubesRemovidosRodadaSet]
   );
 
   // Entidades com preço e clube atuais para validação
   const jogadoresMercadoMap = useMemo(() => {
     const map = new Map<number, EntidadeMercadoResumo>();
     if (!bootstrap || !estado) return map;
-    for (const j of bootstrap.jogadores) {
+    for (const j of jogadoresCatalogoEfetivo) {
       map.set(j.id, {
         id: j.id,
         posicao: j.posicao,
         idClube: clubesEfetivosJogadores[j.id] ?? j.idClubeInicial,
-        precoAtual: estado.precosJogadores[j.id] ?? j.precoInicial,
+        precoAtual: precosJogadoresEfetivos[j.id] ?? j.precoInicial,
       });
     }
     return map;
-  }, [bootstrap, estado, clubesEfetivosJogadores]);
+  }, [bootstrap, estado, jogadoresCatalogoEfetivo, clubesEfetivosJogadores, precosJogadoresEfetivos]);
 
   const tecnicosMercadoMap = useMemo(() => {
     const map = new Map<number, EntidadeMercadoResumo>();
@@ -1388,13 +1420,13 @@ export function App() {
     }
     const custo = calcularCustoEscalacao(
       estado.escalacaoAtual,
-      estado.precosJogadores,
+      precosJogadoresEfetivos,
       estado.precosTecnicos
     );
     const pat = calcularPatrimonio(
       estado.caixa,
       estado.escalacaoAtual,
-      estado.precosJogadores,
+      precosJogadoresEfetivos,
       estado.precosTecnicos
     );
     const valBase = validarEscalacao(
@@ -1508,7 +1540,7 @@ export function App() {
         novaFormacao,
         posicaoPorJogador,
         FORMACOES[novaFormacao].vagas,
-        estado.precosJogadores
+        precosJogadoresEfetivos
       );
       setEstado({
         ...estado,
@@ -1552,7 +1584,7 @@ export function App() {
         return;
       }
 
-      const preco = estado.precosJogadores[idJogador] ?? jog.precoInicial;
+      const preco = precosJogadoresEfetivos[idJogador] ?? jog.precoInicial;
       const esc = estado.escalacaoAtual;
 
       if (esc.titulares.includes(idJogador)) {
@@ -1637,9 +1669,9 @@ export function App() {
         const menorNovo = Math.min(
           ...novosTitulares
             .filter((id) => posicaoPorJogador.get(id) === jog.posicao)
-            .map((id) => estado.precosJogadores[id] ?? 0)
+            .map((id) => precosJogadoresEfetivos[id] ?? 0)
         );
-        if ((estado.precosJogadores[idResAtual] ?? 0) > menorNovo + 0.001) {
+        if ((precosJogadoresEfetivos[idResAtual] ?? 0) > menorNovo + 0.001) {
           delete novasReservas[jog.posicao];
         }
       }
@@ -1680,7 +1712,7 @@ export function App() {
       if (!jog) return;
 
       if (esc.titulares.includes(idJogador)) {
-        const preco = estado.precosJogadores[idJogador] ?? jog.precoInicial;
+        const preco = precosJogadoresEfetivos[idJogador] ?? jog.precoInicial;
         const novosTitulares = esc.titulares.filter((id) => id !== idJogador);
         const novasReservas = { ...esc.reservas };
         // Revalida teto do reserva
@@ -1688,10 +1720,10 @@ export function App() {
         if (idRes !== undefined) {
           const precosRest = novosTitulares
             .filter((id) => posicaoPorJogador.get(id) === jog.posicao)
-            .map((id) => estado.precosJogadores[id] ?? 0);
+            .map((id) => precosJogadoresEfetivos[id] ?? 0);
           if (
             precosRest.length === 0 ||
-            (estado.precosJogadores[idRes] ?? 0) > Math.min(...precosRest) + 0.001
+            (precosJogadoresEfetivos[idRes] ?? 0) > Math.min(...precosRest) + 0.001
           ) {
             delete novasReservas[jog.posicao];
           }
@@ -1878,7 +1910,7 @@ export function App() {
       const faltamNaPos = Math.max(0, vagas[pos] - contagemPos[pos]);
       if (faltamNaPos === 0) continue;
 
-      const candidatos = bootstrap.jogadores
+      const candidatos = jogadoresCatalogoEfetivo
         .filter((j) => {
           if (j.posicao !== pos || indisponiveisRodadaAtual[j.id] || jogadoresVendidosSet.has(j.id)) {
             return false;
@@ -1889,7 +1921,7 @@ export function App() {
         .map((j) => ({
           id: j.id,
           idClube: clubesEfetivosJogadores[j.id] ?? j.idClubeInicial,
-          preco: estado.precosJogadores[j.id] ?? j.precoInicial,
+          preco: precosJogadoresEfetivos[j.id] ?? j.precoInicial,
         }))
         .sort((a, b) => b.preco - a.preco);
 
@@ -1953,7 +1985,7 @@ export function App() {
     for (const pos of POSICOES_ORDEM) {
       const precosPos = titulares
         .filter((id) => posicaoPorJogador.get(id) === pos)
-        .map((id) => estado.precosJogadores[id] ?? 0);
+        .map((id) => precosJogadoresEfetivos[id] ?? 0);
       if (precosPos.length === 0) continue;
       const menorTit = Math.min(...precosPos);
 
@@ -1968,19 +2000,19 @@ export function App() {
         !indisponiveisRodadaAtual[resAtual] &&
         !jogadoresVendidosSet.has(resAtual) &&
         !(cidResAtual !== undefined && clubesRemovidosRodadaSet.has(cidResAtual)) &&
-        (estado.precosJogadores[resAtual] ?? 0) <= menorTit + 0.001
+        (precosJogadoresEfetivos[resAtual] ?? 0) <= menorTit + 0.001
       ) {
         continue;
       }
 
-      const melhorRes = bootstrap.jogadores
+      const melhorRes = jogadoresCatalogoEfetivo
         .filter((j) => {
           if (
             j.posicao !== pos ||
             titulares.includes(j.id) ||
             indisponiveisRodadaAtual[j.id] ||
             jogadoresVendidosSet.has(j.id) ||
-            (estado.precosJogadores[j.id] ?? j.precoInicial) > menorTit + 0.001
+            (precosJogadoresEfetivos[j.id] ?? j.precoInicial) > menorTit + 0.001
           ) {
             return false;
           }
@@ -1989,8 +2021,8 @@ export function App() {
         })
         .sort(
           (a, b) =>
-            (estado.precosJogadores[b.id] ?? b.precoInicial) -
-            (estado.precosJogadores[a.id] ?? a.precoInicial)
+            (precosJogadoresEfetivos[b.id] ?? b.precoInicial) -
+            (precosJogadoresEfetivos[a.id] ?? a.precoInicial)
         )[0];
       if (melhorRes) {
         reservas[pos] = melhorRes.id;
@@ -2678,6 +2710,8 @@ export function App() {
       idClubeOrigem: number | null;
       tipo: TipoTransferenciaMercado;
       idClubeDestino: number | null;
+      precoInicialOverride?: number | null;
+      jogadorSnapshot?: JogadorSnapshotTransferencia | null;
     }): Promise<{ ok: boolean; erro?: string }> => {
       if (!ehAdmin) {
         mostrarToast('Acesso restrito ao administrador.', 'erro');
@@ -2707,7 +2741,10 @@ export function App() {
         }
         setTransferenciasMercado(data.transferencias ?? []);
         setApiAdminConectada(true);
-        const nomeJog = jogadoresPorId.get(params.idJogador)?.nome ?? 'Jogador';
+        const nomeJog =
+          jogadoresPorId.get(params.idJogador)?.nome ??
+          params.jogadorSnapshot?.nome ??
+          'Jogador';
         const nomeDest =
           params.tipo === 'vendido'
             ? 'Vendido (fora do campeonato)'
@@ -3320,7 +3357,7 @@ export function App() {
               tecnicosPorId={tecnicosPorId}
               clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
-              precosJogadores={estado.precosJogadores}
+              precosJogadores={precosJogadoresEfetivos}
               ultimasVariacoesJogadores={estado.ultimasVariacoesJogadores}
               indisponiveisRodadaAtual={indisponiveisRodadaAtual}
               onIrParaEscalacao={() => {
@@ -3397,7 +3434,7 @@ export function App() {
                       proximosConfrontos={proximosConfrontos}
                       jogadoresPorId={jogadoresPorId}
                       tecnicosPorId={tecnicosPorId}
-                      precosJogadores={estado.precosJogadores}
+                      precosJogadores={precosJogadoresEfetivos}
                       precosTecnicos={estado.precosTecnicos}
                       clubesAtuaisJogadores={clubesEfetivosJogadores}
                       clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
@@ -3436,7 +3473,7 @@ export function App() {
                       proximosConfrontos={proximosConfrontos}
                       jogadores={jogadoresAtivosMercado}
                       tecnicos={tecnicosAtivosRodada}
-                      precosJogadores={estado.precosJogadores}
+                      precosJogadores={precosJogadoresEfetivos}
                       precosTecnicos={estado.precosTecnicos}
                       ultimasVariacoesJogadores={estado.ultimasVariacoesJogadores}
                       ultimasVariacoesTecnicos={estado.ultimasVariacoesTecnicos}
@@ -3476,7 +3513,7 @@ export function App() {
               proximosConfrontos={proximosConfrontos}
               jogadores={jogadoresAtivosMercado}
               tecnicos={tecnicosAtivosRodada}
-              precosJogadores={estado.precosJogadores}
+              precosJogadores={precosJogadoresEfetivos}
               precosTecnicos={estado.precosTecnicos}
               ultimasVariacoesJogadores={estado.ultimasVariacoesJogadores}
               ultimasVariacoesTecnicos={estado.ultimasVariacoesTecnicos}
@@ -3570,7 +3607,7 @@ export function App() {
               tecnicosPorId={tecnicosPorId}
               clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
-              precosJogadores={estado.precosJogadores}
+              precosJogadores={precosJogadoresEfetivos}
               precosTecnicos={estado.precosTecnicos}
               onVerRodada={(r) => {
                 setRodadaResultadoAberta(r);
@@ -3612,7 +3649,7 @@ export function App() {
           <div>
             <EditorJogadoresTab
               temporadaAtiva={temporadaAtiva}
-              jogadores={bootstrap.jogadores}
+              jogadores={jogadoresCatalogoEfetivo}
               tecnicos={bootstrap.tecnicos}
               clubes={bootstrap.clubes}
               agenda={agendaEditada}
@@ -3801,7 +3838,7 @@ export function App() {
               }
               precoAtual={
                 fichaJog
-                  ? (estado.precosJogadores[fichaJog.id] ?? fichaJog.precoInicial)
+                  ? (precosJogadoresEfetivos[fichaJog.id] ?? fichaJog.precoInicial)
                   : fichaTec
                     ? (estado.precosTecnicos[fichaTec.id] ?? fichaTec.precoInicial)
                     : 0

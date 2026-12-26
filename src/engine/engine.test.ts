@@ -9,6 +9,7 @@ import {
   calcularSuspensoesAutomaticasSumula,
   distribuirDefensoresNosSlots,
   filtrarJogosCalendario,
+  incorporarJogadoresImportadosNoCatalogo,
   mercadoEstaFechadoPorConfig,
   normalizarTextoBusca,
   ordenarOpcoesPorSugestao,
@@ -1998,5 +1999,71 @@ describe('Temporada 2027: fechamento automático do mercado, calendário editáv
     expect(nomes.has('Juventude')).toBe(true);
     // Todos os jogos de 2027 começam com hora em branco
     expect(boot27.agenda.every((j) => j.hora === null)).toBe(true);
+  });
+
+  it('incorpora jogadores contratados de clubes externos (ex.: Japão) com precificação pelo histórico e remove se cancelada', () => {
+    const baseJogadores: JogadorCatalogo[] = [
+      {
+        id: 1,
+        nome: 'Jogador Local',
+        posicao: 'MEI',
+        idClubeInicial: 1954,
+        urlFoto: null,
+        precoInicial: 7.5,
+        origemPreco: {
+          origem: 'serie_a_2025',
+          temporadaUsada: 2025,
+          jogos: 20,
+          somaPontosBruta: 100,
+          mediaBruta: 5,
+          notaAjustada: 4.8,
+          percentil: 0.5,
+        },
+        historico: [],
+      },
+    ];
+
+    const trJapao = {
+      idTransferencia: 'tr_jp_1',
+      temporada: 2027,
+      rodadaEfetiva: 1,
+      idJogador: 999001,
+      idClubeOrigem: 3134,
+      tipo: 'nacional' as const,
+      idClubeDestino: 1954,
+      ativo: true,
+      criadoEm: '2026-12-26T10:30:00',
+      jogadorSnapshot: {
+        id: 999001,
+        nome: 'Yuma Suzuki',
+        posicao: 'ATA' as const,
+        urlFoto: 'https://img.sofascore.com/api/v1/player/999001/image',
+        idClubeOrigem: 3134,
+        nomeClubeOrigem: 'Kashima Antlers',
+        paisClubeOrigem: 'Japão',
+        precoInicial: 11.45,
+      },
+    };
+
+    const { jogadoresCompletos, precosImportados } = incorporarJogadoresImportadosNoCatalogo({
+      jogadoresBase: baseJogadores,
+      transferencias: [trJapao],
+      rodadaAtual: 1,
+    });
+    expect(jogadoresCompletos).toHaveLength(2);
+    const importado = jogadoresCompletos.find((j) => j.id === 999001);
+    expect(importado?.nome).toBe('Yuma Suzuki');
+    expect(importado?.idClubeInicial).toBe(1954);
+    expect(importado?.precoInicial).toBe(11.45);
+    expect(precosImportados[999001]).toBe(11.45);
+
+    // Ao cancelar a contratação, sai imediatamente do catálogo
+    const aposCancel = incorporarJogadoresImportadosNoCatalogo({
+      jogadoresBase: baseJogadores,
+      transferencias: [{ ...trJapao, ativo: false }],
+      rodadaAtual: 1,
+    });
+    expect(aposCancel.jogadoresCompletos).toHaveLength(1);
+    expect(aposCancel.precosImportados[999001]).toBeUndefined();
   });
 });

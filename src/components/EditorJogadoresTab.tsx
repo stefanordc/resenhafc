@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Globe,
   HeartPulse,
   Loader2,
   Lock,
@@ -16,11 +17,12 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  Sparkles,
   Undo2,
   WifiOff,
   X,
 } from 'lucide-react';
-import { APP_CONFIG } from '../config/appConfig';
+import { APP_CONFIG, formatCurrency } from '../config/appConfig';
 import type {
   Clube,
   JogadorCatalogo,
@@ -36,6 +38,7 @@ import {
   sugerirOrdemPosicoesEmMassa,
   type CartaoSumulaRegistro,
   type GolSumulaRegistro,
+  type JogadorSnapshotTransferencia,
   type JogoDesmarcadoCalendario,
   type MercadoConfigRodada,
   type RegistroIndisponibilidade,
@@ -129,6 +132,8 @@ interface EditorJogadoresTabProps {
     idClubeOrigem: number | null;
     tipo: TipoTransferenciaMercado;
     idClubeDestino: number | null;
+    precoInicialOverride?: number | null;
+    jogadorSnapshot?: JogadorSnapshotTransferencia | null;
   }) => Promise<{ ok: boolean; erro?: string }>;
   onCancelarTransferenciaMercado: (
     idTransferencia: string
@@ -346,10 +351,49 @@ export function EditorJogadoresTab({
     setPagina(1);
   }, [busca, filtroClube, filtroPos, soEditados]);
 
-  // Estados da aba Mercado (transferências de jogadores)
+  // Estados da aba Mercado (transferências nacionais, internacionais e vendas)
+  const [modoEscopoMercado, setModoEscopoMercado] = useState<'global' | 'serie_a'>('global');
   const [buscaMercado, setBuscaMercado] = useState('');
   const [filtroClubeMercado, setFiltroClubeMercado] = useState<number>(0);
+  const [filtroPaisGlobal, setFiltroPaisGlobal] = useState<string>('');
+  const [filtroClubeGlobalId, setFiltroClubeGlobalId] = useState<number>(0);
+  const [paisesGlobais, setPaisesGlobais] = useState<Array<{ pais: string; totalClubes: number }>>(
+    []
+  );
+  const [clubesGlobais, setClubesGlobais] = useState<
+    Array<{ id: number; nome: string; pais: string; urlEscudo: string | null }>
+  >([]);
+  const [carregandoClubesGlobais, setCarregandoClubesGlobais] = useState(false);
+  const [jogadoresGlobais, setJogadoresGlobais] = useState<
+    Array<{
+      id: number;
+      nome: string;
+      urlFoto: string | null;
+      posicao: 'GOL' | 'DEF' | 'MEI' | 'ATA';
+      idClubeAtual: number | null;
+      nomeClubeAtual: string | null;
+      paisClubeAtual: string | null;
+      urlEscudoClubeAtual: string | null;
+      ultimaTemporada: string | null;
+      ultimoCampeonato: string | null;
+    }>
+  >([]);
+  const [carregandoGlobais, setCarregandoGlobais] = useState(false);
   const [jogadorMercadoSelId, setJogadorMercadoSelId] = useState<number | null>(null);
+  const [jogadorGlobalSel, setJogadorGlobalSel] = useState<{
+    id: number;
+    nome: string;
+    urlFoto: string | null;
+    posicao: 'GOL' | 'DEF' | 'MEI' | 'ATA';
+    idClubeAtual: number | null;
+    nomeClubeAtual: string | null;
+    paisClubeAtual: string | null;
+    urlEscudoClubeAtual: string | null;
+  } | null>(null);
+  const [precificacaoGlobal, setPrecificacaoGlobal] =
+    useState<JogadorSnapshotTransferencia | null>(null);
+  const [carregandoPrecificacao, setCarregandoPrecificacao] = useState(false);
+  const [precoManualMercado, setPrecoManualMercado] = useState<string>('');
   const [tipoTransferenciaSel, setTipoTransferenciaSel] =
     useState<TipoTransferenciaMercado>('nacional');
   const [clubeDestinoSel, setClubeDestinoSel] = useState<number>(0);
@@ -361,6 +405,140 @@ export function EditorJogadoresTab({
     () => transferenciasMercado.filter((t) => t.ativo),
     [transferenciasMercado]
   );
+
+  // Carrega lista de países cadastrados ao abrir a aba Mercado
+  useEffect(() => {
+    if (subAba !== 'mercado' || paisesGlobais.length > 0) return;
+    let cancelado = false;
+    void (async () => {
+      try {
+        const resp = await fetch('/api/mercado/global/paises');
+        if (!resp.ok || cancelado) return;
+        const data = (await resp.json()) as {
+          paises?: Array<{ pais: string; totalClubes: number }>;
+        };
+        if (!cancelado && data.paises) {
+          setPaisesGlobais(data.paises);
+        }
+      } catch {
+        // Silencioso
+      }
+    })();
+    return () => {
+      cancelado = true;
+    };
+  }, [subAba, paisesGlobais.length]);
+
+  // Carrega clubes do país selecionado no modo global
+  useEffect(() => {
+    if (subAba !== 'mercado' || modoEscopoMercado !== 'global') return;
+    if (!filtroPaisGlobal) {
+      setClubesGlobais([]);
+      setFiltroClubeGlobalId(0);
+      return;
+    }
+    let cancelado = false;
+    setCarregandoClubesGlobais(true);
+    void (async () => {
+      try {
+        const resp = await fetch(
+          `/api/mercado/global/clubes?pais=${encodeURIComponent(filtroPaisGlobal)}&limit=500`
+        );
+        if (!resp.ok || cancelado) return;
+        const data = (await resp.json()) as {
+          clubes?: Array<{ id: number; nome: string; pais: string; urlEscudo: string | null }>;
+        };
+        if (!cancelado) {
+          setClubesGlobais(data.clubes ?? []);
+        }
+      } catch {
+        if (!cancelado) setClubesGlobais([]);
+      } finally {
+        if (!cancelado) setCarregandoClubesGlobais(false);
+      }
+    })();
+    return () => {
+      cancelado = true;
+    };
+  }, [subAba, modoEscopoMercado, filtroPaisGlobal]);
+
+  // Busca global de jogadores em todos os clubes do mundo (debounced 260ms)
+  const usandoBuscaGlobalAtiva =
+    modoEscopoMercado === 'global' &&
+    (buscaMercado.trim().length >= 2 || filtroClubeGlobalId > 0 || filtroPaisGlobal !== '');
+
+  useEffect(() => {
+    if (subAba !== 'mercado' || !usandoBuscaGlobalAtiva) {
+      setJogadoresGlobais([]);
+      setCarregandoGlobais(false);
+      return;
+    }
+    let cancelado = false;
+    setCarregandoGlobais(true);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const qs = new URLSearchParams();
+          if (buscaMercado.trim()) qs.set('q', buscaMercado.trim());
+          if (filtroClubeGlobalId > 0) qs.set('idClube', String(filtroClubeGlobalId));
+          if (filtroPaisGlobal) qs.set('pais', filtroPaisGlobal);
+          qs.set('limit', '60');
+          const resp = await fetch(`/api/mercado/global/jogadores?${qs.toString()}`);
+          if (!resp.ok || cancelado) return;
+          const data = (await resp.json()) as { jogadores?: typeof jogadoresGlobais };
+          if (!cancelado) {
+            setJogadoresGlobais(data.jogadores ?? []);
+          }
+        } catch {
+          if (!cancelado) setJogadoresGlobais([]);
+        } finally {
+          if (!cancelado) setCarregandoGlobais(false);
+        }
+      })();
+    }, 260);
+    return () => {
+      cancelado = true;
+      window.clearTimeout(timer);
+    };
+  }, [subAba, usandoBuscaGlobalAtiva, buscaMercado, filtroClubeGlobalId, filtroPaisGlobal]);
+
+  // Calcula automaticamente a precificação pelo histórico ao selecionar um jogador de fora do Brasileirão
+  const jogadorMercadoLocal =
+    jogadorMercadoSelId !== null ? jogadoresPorId.get(jogadorMercadoSelId) ?? null : null;
+  const ehJogadorExternoSel =
+    jogadorMercadoSelId !== null && !jogadorMercadoLocal && jogadorGlobalSel !== null;
+
+  useEffect(() => {
+    if (!ehJogadorExternoSel || jogadorMercadoSelId === null) {
+      setPrecificacaoGlobal(null);
+      setPrecoManualMercado('');
+      setCarregandoPrecificacao(false);
+      return;
+    }
+    let cancelado = false;
+    setCarregandoPrecificacao(true);
+    setPrecificacaoGlobal(null);
+    void (async () => {
+      try {
+        const resp = await fetch(
+          `/api/mercado/global/jogador/${jogadorMercadoSelId}/precificacao?temporada=${temporadaAtiva}`
+        );
+        if (!resp.ok || cancelado) return;
+        const data = (await resp.json()) as { jogador?: JogadorSnapshotTransferencia };
+        if (!cancelado && data.jogador) {
+          setPrecificacaoGlobal(data.jogador);
+          setPrecoManualMercado(data.jogador.precoInicial.toFixed(2));
+        }
+      } catch {
+        // Fallback padrão
+      } finally {
+        if (!cancelado) setCarregandoPrecificacao(false);
+      }
+    })();
+    return () => {
+      cancelado = true;
+    };
+  }, [ehJogadorExternoSel, jogadorMercadoSelId, temporadaAtiva]);
 
   const jogadoresMercadoCandidatos = useMemo(() => {
     const termo = normalizarTextoBusca(buscaMercado);
@@ -383,30 +561,72 @@ export function EditorJogadoresTab({
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   }, [jogadores, buscaMercado, filtroClubeMercado, jogadoresVendidosSet, clubesAtuaisJogadores, clubesPorId]);
 
-  const jogadorMercadoSelecionado =
-    jogadorMercadoSelId !== null ? jogadoresPorId.get(jogadorMercadoSelId) ?? null : null;
-
   const handleConfirmarTransferencia = async () => {
-    if (!jogadorMercadoSelecionado) return;
-    const idOrigem =
-      clubesAtuaisJogadores[jogadorMercadoSelecionado.id] ??
-      jogadorMercadoSelecionado.idClubeInicial;
-    if (tipoTransferenciaSel === 'nacional' && (!clubeDestinoSel || clubeDestinoSel === idOrigem)) {
+    if (jogadorMercadoSelId === null) return;
+    if (jogadorMercadoLocal) {
+      const idOrigem =
+        clubesAtuaisJogadores[jogadorMercadoLocal.id] ?? jogadorMercadoLocal.idClubeInicial;
+      if (tipoTransferenciaSel === 'nacional' && (!clubeDestinoSel || clubeDestinoSel === idOrigem)) {
+        return;
+      }
+      setSalvandoTransferencia(true);
+      const res = await onCriarTransferenciaMercado({
+        idJogador: jogadorMercadoLocal.id,
+        rodadaEfetiva: rodadaAtual,
+        idClubeOrigem: idOrigem,
+        tipo: tipoTransferenciaSel,
+        idClubeDestino: tipoTransferenciaSel === 'nacional' ? clubeDestinoSel : null,
+      });
+      setSalvandoTransferencia(false);
+      if (res.ok) {
+        setJogadorMercadoSelId(null);
+        setJogadorGlobalSel(null);
+        setClubeDestinoSel(0);
+        setTipoTransferenciaSel('nacional');
+      }
       return;
     }
-    setSalvandoTransferencia(true);
-    const res = await onCriarTransferenciaMercado({
-      idJogador: jogadorMercadoSelecionado.id,
-      rodadaEfetiva: rodadaAtual,
-      idClubeOrigem: idOrigem,
-      tipo: tipoTransferenciaSel,
-      idClubeDestino: tipoTransferenciaSel === 'nacional' ? clubeDestinoSel : null,
-    });
-    setSalvandoTransferencia(false);
-    if (res.ok) {
-      setJogadorMercadoSelId(null);
-      setClubeDestinoSel(0);
-      setTipoTransferenciaSel('nacional');
+
+    if (jogadorGlobalSel && clubeDestinoSel > 0) {
+      const precoNum = Number(precoManualMercado.replace(',', '.'));
+      const precoOverride =
+        Number.isFinite(precoNum) && precoNum >= 1 && precoNum <= 30 ? precoNum : null;
+      const snapParaEnviar: JogadorSnapshotTransferencia = precificacaoGlobal
+        ? {
+            ...precificacaoGlobal,
+            precoInicial: precoOverride ?? precificacaoGlobal.precoInicial,
+          }
+        : {
+            id: jogadorGlobalSel.id,
+            nome: jogadorGlobalSel.nome,
+            posicao: jogadorGlobalSel.posicao,
+            urlFoto: jogadorGlobalSel.urlFoto,
+            idClubeOrigem: jogadorGlobalSel.idClubeAtual,
+            nomeClubeOrigem: jogadorGlobalSel.nomeClubeAtual,
+            paisClubeOrigem: jogadorGlobalSel.paisClubeAtual,
+            urlEscudoClubeOrigem: jogadorGlobalSel.urlEscudoClubeAtual,
+            precoInicial: precoOverride ?? 5.08,
+          };
+
+      setSalvandoTransferencia(true);
+      const res = await onCriarTransferenciaMercado({
+        idJogador: jogadorGlobalSel.id,
+        rodadaEfetiva: rodadaAtual,
+        idClubeOrigem: jogadorGlobalSel.idClubeAtual,
+        tipo: 'nacional',
+        idClubeDestino: clubeDestinoSel,
+        precoInicialOverride: precoOverride,
+        jogadorSnapshot: snapParaEnviar,
+      });
+      setSalvandoTransferencia(false);
+      if (res.ok) {
+        setJogadorMercadoSelId(null);
+        setJogadorGlobalSel(null);
+        setPrecificacaoGlobal(null);
+        setPrecoManualMercado('');
+        setClubeDestinoSel(0);
+        setTipoTransferenciaSel('nacional');
+      }
     }
   };
 
@@ -1841,12 +2061,13 @@ export function EditorJogadoresTab({
             <div>
               <h2 className="text-lg font-black text-white flex items-center gap-2">
                 <ArrowLeftRight className="h-5 w-5 text-[#16E57D]" />
-                Mercado de Transferências
+                Mercado de Transferências — Global &amp; Série A
               </h2>
               <p className="mt-0.5 text-xs sm:text-sm text-slate-300">
-                Transfira jogadores entre clubes da Série A ou marque como <strong>Vendido</strong>{' '}
-                (saída para o exterior). Estatísticas, pontuação, foto e o clube de origem nos jogos
-                anteriores são mantidos integralmente.
+                Busque jogadores de <strong>todos os clubes do mundo</strong> (Brasil, Japão,
+                Europa, América do Sul, etc.) para contratar para a Série A, transfira entre clubes
+                ou marque como <strong>Vendido</strong>. Jogadores vindos de fora são precificados
+                automaticamente com base no histórico deles.
               </p>
             </div>
             <span className="self-start lg:self-center shrink-0 rounded-xl bg-amber-400/15 px-3 py-1.5 text-xs font-black text-amber-300 ring-1 ring-amber-400/35">
@@ -1855,134 +2076,523 @@ export function EditorJogadoresTab({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            {/* Coluna esquerda: Selecionar jogador */}
+            {/* Coluna esquerda: Selecionar jogador (Todos os clubes do mundo ou Série A) */}
             <div className="lg:col-span-7 rounded-2xl border border-white/10 bg-slate-900/85 p-4 space-y-3">
-              <div className="text-xs font-black uppercase tracking-wider text-slate-300">
-                1. Selecione o jogador para transferir
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                <div className="sm:col-span-7 relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={buscaMercado}
-                    onChange={(e) => setBuscaMercado(e.target.value)}
-                    placeholder="Buscar jogador ou clube..."
-                    className="w-full rounded-xl border border-white/15 bg-black/50 py-2.5 pl-9 pr-8 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
-                  />
-                  {buscaMercado && (
-                    <button
-                      type="button"
-                      onClick={() => setBuscaMercado('')}
-                      aria-label="Limpar busca"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black uppercase tracking-wider text-slate-300">
+                  1. Selecione o jogador para contratar ou transferir
                 </div>
-
-                <select
-                  value={filtroClubeMercado}
-                  onChange={(e) => setFiltroClubeMercado(Number(e.target.value))}
-                  aria-label="Filtrar por clube atual"
-                  className="sm:col-span-5 rounded-xl border border-white/15 bg-black/50 px-3 py-2.5 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
-                >
-                  <option value={0}>Todos os clubes</option>
-                  {clubes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nome}
-                    </option>
-                  ))}
-                </select>
+                <div className="inline-flex rounded-xl bg-black/50 p-0.5 text-[11px] font-extrabold border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setModoEscopoMercado('global')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 transition-colors ${
+                      modoEscopoMercado === 'global'
+                        ? 'bg-[#16E57D] text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Todos os clubes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModoEscopoMercado('serie_a');
+                      setFiltroPaisGlobal('');
+                      setFiltroClubeGlobalId(0);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 transition-colors ${
+                      modoEscopoMercado === 'serie_a'
+                        ? 'bg-[#16E57D] text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Série A ({temporadaAtiva})
+                  </button>
+                </div>
               </div>
+
+              {modoEscopoMercado === 'global' ? (
+                <div className="space-y-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={buscaMercado}
+                      onChange={(e) => setBuscaMercado(e.target.value)}
+                      placeholder="Buscar qualquer jogador do mundo pelo nome..."
+                      className="w-full rounded-xl border border-white/15 bg-black/50 py-2.5 pl-9 pr-8 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                    />
+                    {buscaMercado && (
+                      <button
+                        type="button"
+                        onClick={() => setBuscaMercado('')}
+                        aria-label="Limpar busca"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <select
+                      value={filtroPaisGlobal}
+                      onChange={(e) => {
+                        setFiltroPaisGlobal(e.target.value);
+                        setFiltroClubeGlobalId(0);
+                      }}
+                      aria-label="Filtrar por país"
+                      className="rounded-xl border border-white/15 bg-black/50 px-3 py-2.5 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+                    >
+                      <option value="">Todos os países (ex.: Brasil, Japão, Portugal...)</option>
+                      {paisesGlobais.map((p) => (
+                        <option key={p.pais} value={p.pais}>
+                          {p.pais} ({p.totalClubes} clubes)
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      value={filtroClubeGlobalId}
+                      disabled={!filtroPaisGlobal || carregandoClubesGlobais}
+                      onChange={(e) => setFiltroClubeGlobalId(Number(e.target.value))}
+                      aria-label="Filtrar por clube do país"
+                      className="rounded-xl border border-white/15 bg-black/50 px-3 py-2.5 text-xs font-bold text-white disabled:opacity-50 focus:border-emerald-400 focus:outline-none"
+                    >
+                      <option value={0}>
+                        {!filtroPaisGlobal
+                          ? 'Escolha um país para filtrar o clube'
+                          : carregandoClubesGlobais
+                            ? 'Carregando clubes...'
+                            : `Todos os clubes de ${filtroPaisGlobal}`}
+                      </option>
+                      {clubesGlobais.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nome}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-7 relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={buscaMercado}
+                      onChange={(e) => setBuscaMercado(e.target.value)}
+                      placeholder="Buscar jogador ou clube da Série A..."
+                      className="w-full rounded-xl border border-white/15 bg-black/50 py-2.5 pl-9 pr-8 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                    />
+                    {buscaMercado && (
+                      <button
+                        type="button"
+                        onClick={() => setBuscaMercado('')}
+                        aria-label="Limpar busca"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={filtroClubeMercado}
+                    onChange={(e) => setFiltroClubeMercado(Number(e.target.value))}
+                    aria-label="Filtrar por clube atual"
+                    className="sm:col-span-5 rounded-xl border border-white/15 bg-black/50 px-3 py-2.5 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+                  >
+                    <option value={0}>Todos os clubes da Série A</option>
+                    {clubes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="max-h-[380px] overflow-y-auto space-y-1.5 pr-1">
-                {jogadoresMercadoCandidatos.slice(0, 60).map((j) => {
-                  const idClubeAtual = clubesAtuaisJogadores[j.id] ?? j.idClubeInicial;
-                  const clubeAtual = clubesPorId.get(idClubeAtual);
-                  const vendido = jogadoresVendidosSet.has(j.id);
-                  const selecionado = jogadorMercadoSelId === j.id;
+                {usandoBuscaGlobalAtiva ? (
+                  carregandoGlobais ? (
+                    <div className="flex items-center justify-center gap-2 py-8 text-xs font-bold text-slate-300">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#16E57D]" />
+                      Buscando jogadores em todos os clubes cadastrados...
+                    </div>
+                  ) : jogadoresGlobais.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-slate-400">
+                      Nenhum jogador encontrado para essa busca.
+                    </div>
+                  ) : (
+                    jogadoresGlobais.map((jg) => {
+                      const localExistente = jogadoresPorId.get(jg.id);
+                      const idClubeEfetivo = localExistente
+                        ? (clubesAtuaisJogadores[jg.id] ?? localExistente.idClubeInicial)
+                        : jg.idClubeAtual;
+                      const clubeLocal =
+                        idClubeEfetivo !== null ? clubesPorId.get(idClubeEfetivo) : undefined;
+                      const vendido = localExistente ? jogadoresVendidosSet.has(jg.id) : false;
+                      const selecionado = jogadorMercadoSelId === jg.id;
 
-                  return (
-                    <button
-                      key={j.id}
-                      type="button"
-                      onClick={() => {
-                        setJogadorMercadoSelId(j.id);
-                        setTipoTransferenciaSel('nacional');
-                        setClubeDestinoSel(0);
-                      }}
-                      className={`w-full flex items-center justify-between gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
-                        selecionado
-                          ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/45'
-                          : 'border-white/8 bg-black/30 hover:border-white/25'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <PersonAvatar
-                          nome={j.nome}
-                          urlFoto={j.urlFoto}
-                          clube={vendido ? undefined : clubeAtual}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <PosicaoBadge pos={j.posicaoDetalhada ?? j.posicao} />
-                            <span className="truncate text-xs sm:text-sm font-extrabold text-white">
-                              {j.nome}
-                            </span>
+                      return (
+                        <button
+                          key={jg.id}
+                          type="button"
+                          onClick={() => {
+                            setJogadorMercadoSelId(jg.id);
+                            setJogadorGlobalSel(localExistente ? null : jg);
+                            setTipoTransferenciaSel('nacional');
+                            setClubeDestinoSel(0);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
+                            selecionado
+                              ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/45'
+                              : 'border-white/8 bg-black/30 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <PersonAvatar
+                              nome={localExistente?.nome ?? jg.nome}
+                              urlFoto={localExistente?.urlFoto ?? jg.urlFoto}
+                              clube={
+                                vendido
+                                  ? undefined
+                                  : clubeLocal ??
+                                    (jg.nomeClubeAtual
+                                      ? {
+                                          id: jg.idClubeAtual ?? 0,
+                                          nome: jg.nomeClubeAtual,
+                                          sigla: jg.nomeClubeAtual.slice(0, 3).toUpperCase(),
+                                          urlEscudo: jg.urlEscudoClubeAtual,
+                                          corPrimaria: '#1e293b',
+                                          corSecundaria: '#f8fafc',
+                                          promovido2026: false,
+                                        }
+                                      : undefined)
+                              }
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <PosicaoBadge
+                                  pos={localExistente?.posicaoDetalhada ?? localExistente?.posicao ?? jg.posicao}
+                                />
+                                <span className="truncate text-xs sm:text-sm font-extrabold text-white">
+                                  {localExistente?.nome ?? jg.nome}
+                                </span>
+                                {!localExistente && (
+                                  <span className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-black uppercase text-sky-200 ring-1 ring-sky-400/35">
+                                    Externo
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 text-[11px] font-bold text-slate-300 truncate">
+                                {vendido ? (
+                                  <span className="text-amber-300">Vendido (fora do campeonato)</span>
+                                ) : clubeLocal ? (
+                                  <span className="text-white">{clubeLocal.nome} • Série A</span>
+                                ) : (
+                                  <>
+                                    <span className="text-white">
+                                      {jg.nomeClubeAtual ?? 'Sem clube registrado'}
+                                    </span>
+                                    {jg.paisClubeAtual ? ` • ${jg.paisClubeAtual}` : ''}
+                                    {jg.ultimoCampeonato ? ` (${jg.ultimoCampeonato})` : ''}
+                                  </>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                          <div className="mt-0.5 text-[11px] font-bold text-white">
-                            {vendido ? (
-                              <span className="text-amber-300">Vendido (fora do campeonato)</span>
-                            ) : (
-                              clubeAtual?.nome
-                            )}
-                          </div>
-                        </div>
+                          <span
+                            className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-black ${
+                              selecionado
+                                ? 'bg-[#16E57D] text-slate-950'
+                                : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            {selecionado ? 'Selecionado' : 'Escolher'}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )
+                ) : (
+                  <>
+                    {modoEscopoMercado === 'global' && (
+                      <div className="rounded-xl border border-sky-500/25 bg-sky-950/25 px-3 py-2 text-[11px] text-sky-200">
+                        Digite o nome de qualquer jogador do mundo ou escolha um país/clube acima
+                        para buscar reforços internacionais — ou selecione abaixo um atleta da Série
+                        A.
                       </div>
-                      <span
-                        className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-black ${
-                          selecionado
-                            ? 'bg-[#16E57D] text-slate-950'
-                            : 'bg-white/10 text-slate-300'
-                        }`}
-                      >
-                        {selecionado ? 'Selecionado' : 'Escolher'}
-                      </span>
-                    </button>
-                  );
-                })}
+                    )}
+                    {jogadoresMercadoCandidatos.slice(0, 60).map((j) => {
+                      const idClubeAtual = clubesAtuaisJogadores[j.id] ?? j.idClubeInicial;
+                      const clubeAtual = clubesPorId.get(idClubeAtual);
+                      const vendido = jogadoresVendidosSet.has(j.id);
+                      const selecionado = jogadorMercadoSelId === j.id;
 
-                {jogadoresMercadoCandidatos.length === 0 && (
-                  <div className="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-slate-400">
-                    Nenhum jogador encontrado.
-                  </div>
+                      return (
+                        <button
+                          key={j.id}
+                          type="button"
+                          onClick={() => {
+                            setJogadorMercadoSelId(j.id);
+                            setJogadorGlobalSel(null);
+                            setTipoTransferenciaSel('nacional');
+                            setClubeDestinoSel(0);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
+                            selecionado
+                              ? 'border-[#16E57D] bg-emerald-950/55 ring-1 ring-[#16E57D]/45'
+                              : 'border-white/8 bg-black/30 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <PersonAvatar
+                              nome={j.nome}
+                              urlFoto={j.urlFoto}
+                              clube={vendido ? undefined : clubeAtual}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <PosicaoBadge pos={j.posicaoDetalhada ?? j.posicao} />
+                                <span className="truncate text-xs sm:text-sm font-extrabold text-white">
+                                  {j.nome}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] font-bold text-white">
+                                {vendido ? (
+                                  <span className="text-amber-300">
+                                    Vendido (fora do campeonato)
+                                  </span>
+                                ) : (
+                                  clubeAtual?.nome
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-lg px-2 py-1 text-[10px] font-black ${
+                              selecionado
+                                ? 'bg-[#16E57D] text-slate-950'
+                                : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            {selecionado ? 'Selecionado' : 'Escolher'}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {jogadoresMercadoCandidatos.length === 0 && (
+                      <div className="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-slate-400">
+                        Nenhum jogador encontrado.
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
 
-            {/* Coluna direita: Configurar destino */}
+            {/* Coluna direita: Configurar destino + Precificação automática para jogadores de fora */}
             <div className="lg:col-span-5 rounded-2xl border border-emerald-500/25 bg-slate-900/90 p-4 space-y-4">
               <div className="text-xs font-black uppercase tracking-wider text-slate-300">
                 2. Definir destino da transferência
               </div>
 
-              {!jogadorMercadoSelecionado ? (
+              {!jogadorMercadoLocal && !jogadorGlobalSel ? (
                 <div className="rounded-2xl border border-dashed border-white/15 bg-black/25 p-8 text-center space-y-2">
                   <ArrowLeftRight className="h-8 w-8 text-slate-500 mx-auto" />
                   <div className="text-sm font-black text-slate-200">
                     Escolha um jogador à esquerda
                   </div>
                   <p className="text-xs text-slate-400">
-                    Você poderá transferi-lo para outro clube da Série A ou marcá-lo como{' '}
+                    Você pode contratar jogadores de qualquer clube do mundo (com precificação
+                    automática pelo histórico), transferir entre clubes da Série A ou marcar como{' '}
                     <strong>Vendido</strong>.
                   </p>
                 </div>
+              ) : ehJogadorExternoSel && jogadorGlobalSel ? (
+                <div className="space-y-4">
+                  {/* Card do jogador externo selecionado */}
+                  <div className="flex items-center justify-between gap-2 rounded-2xl border border-sky-400/30 bg-black/40 p-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PersonAvatar
+                        nome={jogadorGlobalSel.nome}
+                        urlFoto={jogadorGlobalSel.urlFoto}
+                        clube={
+                          jogadorGlobalSel.nomeClubeAtual
+                            ? {
+                                id: jogadorGlobalSel.idClubeAtual ?? 0,
+                                nome: jogadorGlobalSel.nomeClubeAtual,
+                                sigla: jogadorGlobalSel.nomeClubeAtual.slice(0, 3).toUpperCase(),
+                                urlEscudo: jogadorGlobalSel.urlEscudoClubeAtual,
+                                corPrimaria: '#1e293b',
+                                corSecundaria: '#f8fafc',
+                                promovido2026: false,
+                              }
+                            : undefined
+                        }
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <PosicaoBadge pos={jogadorGlobalSel.posicao} />
+                          <span className="truncate text-sm font-black text-white">
+                            {jogadorGlobalSel.nome}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-300">
+                          Clube atual:{' '}
+                          <strong className="text-white">
+                            {jogadorGlobalSel.nomeClubeAtual ?? 'Externo'}
+                            {jogadorGlobalSel.paisClubeAtual
+                              ? ` (${jogadorGlobalSel.paisClubeAtual})`
+                              : ''}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setJogadorMercadoSelId(null);
+                        setJogadorGlobalSel(null);
+                      }}
+                      aria-label="Limpar seleção"
+                      className="rounded-lg bg-white/10 p-1.5 text-slate-300 hover:bg-white/20"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {/* Precificação automática pelo histórico */}
+                  <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/30 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-emerald-300">
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Precificação pelo histórico
+                      </span>
+                      {precificacaoGlobal && (
+                        <span className="rounded-lg bg-emerald-500/20 px-2.5 py-0.5 text-sm font-black text-emerald-200 tabular-nums ring-1 ring-emerald-400/40">
+                          {formatCurrency(precificacaoGlobal.precoInicial, true)}
+                        </span>
+                      )}
+                    </div>
+
+                    {carregandoPrecificacao ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-300 py-2">
+                        <Loader2 className="h-4 w-4 animate-spin text-[#16E57D]" />
+                        Calculando preço com base no histórico do jogador...
+                      </div>
+                    ) : precificacaoGlobal ? (
+                      <div className="space-y-2">
+                        {precificacaoGlobal.origemPreco && precificacaoGlobal.origemPreco.jogos > 0 ? (
+                          <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-300 tabular-nums">
+                            <div className="rounded-lg bg-black/35 px-2.5 py-1.5">
+                              <div className="text-[10px] text-slate-400">Base histórica</div>
+                              <div className="font-bold text-white truncate">
+                                {precificacaoGlobal.resumoHistorico?.campeonatoBase || 'Internacional'}{' '}
+                                {precificacaoGlobal.origemPreco.temporadaUsada ?? ''}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-black/35 px-2.5 py-1.5">
+                              <div className="text-[10px] text-slate-400">Jogos / Média pts</div>
+                              <div className="font-bold text-emerald-300">
+                                {precificacaoGlobal.origemPreco.jogos} jogos •{' '}
+                                {(precificacaoGlobal.origemPreco.mediaBruta ?? 0)
+                                  .toFixed(2)
+                                  .replace('.', ',')}{' '}
+                                pts
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-black/35 px-2.5 py-1.5">
+                              <div className="text-[10px] text-slate-400">Gols / Assistências</div>
+                              <div className="font-bold text-white">
+                                {precificacaoGlobal.resumoHistorico?.gols ?? 0}G •{' '}
+                                {precificacaoGlobal.resumoHistorico?.assistencias ?? 0}A
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-black/35 px-2.5 py-1.5">
+                              <div className="text-[10px] text-slate-400">Percentil na posição</div>
+                              <div className="font-bold text-amber-300">
+                                {Math.round((precificacaoGlobal.origemPreco.percentil ?? 0.35) * 100)}%
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-300">
+                            Sem partidas recentes registradas — aplicado preço padrão de estreia (
+                            <strong>{formatCurrency(precificacaoGlobal.precoInicial, true)}</strong>).
+                          </p>
+                        )}
+
+                        <label className="block space-y-1 pt-1">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Preço inicial no mercado ({APP_CONFIG.currency.symbol}) — editável
+                          </span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={1}
+                            max={30}
+                            value={precoManualMercado}
+                            onChange={(e) => setPrecoManualMercado(e.target.value)}
+                            className="w-full rounded-xl border border-white/15 bg-black/55 px-3 py-2 text-sm font-black text-amber-300 tabular-nums focus:border-emerald-400 focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        Preço padrão inicial aplicado automaticamente ao confirmar a contratação.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Escolha do clube da Série A que está contratando */}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="mercado-clube-destino-global"
+                      className="text-xs font-bold uppercase tracking-wider text-slate-300"
+                    >
+                      Clube contratante (Série A {temporadaAtiva})
+                    </label>
+                    <select
+                      id="mercado-clube-destino-global"
+                      value={clubeDestinoSel}
+                      onChange={(e) => setClubeDestinoSel(Number(e.target.value))}
+                      className="w-full rounded-xl border border-white/15 bg-black/55 px-3 py-2.5 text-sm font-bold text-white focus:border-emerald-400 focus:outline-none"
+                    >
+                      <option value={0}>Selecione o clube contratante...</option>
+                      {clubes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nome}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={salvandoTransferencia || carregandoPrecificacao || !clubeDestinoSel}
+                    onClick={() => void handleConfirmarTransferencia()}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#16E57D] hover:bg-[#2AF58F] disabled:opacity-45 px-4 py-3 text-xs sm:text-sm font-black text-slate-950 transition-colors"
+                  >
+                    {salvandoTransferencia ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Check className="h-4 w-4" />
+                    )}
+                    Confirmar contratação internacional
+                  </button>
+                </div>
               ) : (
                 (() => {
+                  const jogadorMercadoSelecionado = jogadorMercadoLocal!;
                   const idOrigem =
                     clubesAtuaisJogadores[jogadorMercadoSelecionado.id] ??
                     jogadorMercadoSelecionado.idClubeInicial;
@@ -2023,7 +2633,10 @@ export function EditorJogadoresTab({
                         </div>
                         <button
                           type="button"
-                          onClick={() => setJogadorMercadoSelId(null)}
+                          onClick={() => {
+                            setJogadorMercadoSelId(null);
+                            setJogadorGlobalSel(null);
+                          }}
                           aria-label="Limpar seleção"
                           className="rounded-lg bg-white/10 p-1.5 text-slate-300 hover:bg-white/20"
                         >
@@ -2176,20 +2789,33 @@ export function EditorJogadoresTab({
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <PersonAvatar
-                            nome={jog?.nome ?? `Jogador #${tr.idJogador}`}
-                            urlFoto={jog?.urlFoto ?? null}
+                            nome={jog?.nome ?? tr.jogadorSnapshot?.nome ?? `Jogador #${tr.idJogador}`}
+                            urlFoto={jog?.urlFoto ?? tr.jogadorSnapshot?.urlFoto ?? null}
                             clube={tr.ativo && tr.tipo === 'vendido' ? undefined : destino ?? origem}
                             size="sm"
                           />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {jog && <PosicaoBadge pos={jog.posicaoDetalhada ?? jog.posicao} />}
+                              {(jog || tr.jogadorSnapshot) && (
+                                <PosicaoBadge
+                                  pos={
+                                    jog?.posicaoDetalhada ??
+                                    jog?.posicao ??
+                                    tr.jogadorSnapshot!.posicao
+                                  }
+                                />
+                              )}
                               <span className="truncate text-sm font-black text-white">
-                                {jog?.nome ?? `Jogador #${tr.idJogador}`}
+                                {jog?.nome ?? tr.jogadorSnapshot?.nome ?? `Jogador #${tr.idJogador}`}
                               </span>
                               <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
                                 A partir da R{tr.rodadaEfetiva}
                               </span>
+                              {tr.jogadorSnapshot?.precoInicial && (
+                                <span className="rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-black text-amber-300 tabular-nums">
+                                  {formatCurrency(tr.jogadorSnapshot.precoInicial, true)}
+                                </span>
+                              )}
                               {!tr.ativo && (
                                 <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-black uppercase text-rose-300">
                                   Cancelada
@@ -2197,12 +2823,20 @@ export function EditorJogadoresTab({
                               )}
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                              {origem && (
+                              {origem ? (
                                 <span className="inline-flex items-center gap-1 font-bold text-slate-300">
                                   <ClubBadge clube={origem} size="xs" />
                                   {origem.nome}
                                 </span>
-                              )}
+                              ) : tr.jogadorSnapshot?.nomeClubeOrigem ? (
+                                <span className="inline-flex items-center gap-1 font-bold text-sky-200">
+                                  <Globe className="h-3 w-3 shrink-0" />
+                                  {tr.jogadorSnapshot.nomeClubeOrigem}
+                                  {tr.jogadorSnapshot.paisClubeOrigem
+                                    ? ` (${tr.jogadorSnapshot.paisClubeOrigem})`
+                                    : ''}
+                                </span>
+                              ) : null}
                               <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
                               {tr.tipo === 'vendido' ? (
                                 <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-0.5 text-[11px] font-black text-amber-200">
