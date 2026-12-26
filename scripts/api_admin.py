@@ -3147,6 +3147,47 @@ def sair_liga(
     return {"ok": True}
 
 
+@app.delete("/api/ligas/{liga_id}")
+def excluir_liga(
+    liga_id: str, usuarioId: str = Query(..., min_length=1, max_length=60)
+) -> dict[str, Any]:
+    """Permite exclusivamente ao criador da liga excluí-la permanentemente (exceto Liga Nacional)."""
+    uid = normalizar_usuario_id(usuarioId)
+    if liga_id == LIGA_NACIONAL_ID:
+        raise HTTPException(
+            status_code=400, detail="A Liga Nacional não pode ser excluída."
+        )
+
+    with _LOCK:
+        con = get_con()
+        row = con.execute(
+            "SELECT nome, tipo, criador_usuario_id FROM resenha_fc_ligas WHERE liga_id = ?",
+            [liga_id],
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Liga não encontrada.")
+
+        nome_liga = str(row[0])
+        tipo = str(row[1])
+        criador_uid = normalizar_usuario_id(str(row[2] or ""))
+
+        if tipo == "nacional":
+            raise HTTPException(
+                status_code=400, detail="A Liga Nacional não pode ser excluída."
+            )
+        if criador_uid != uid:
+            raise HTTPException(
+                status_code=403,
+                detail="Apenas o criador da liga pode excluí-la.",
+            )
+
+        con.execute("DELETE FROM resenha_fc_liga_solicitacoes WHERE liga_id = ?", [liga_id])
+        con.execute("DELETE FROM resenha_fc_liga_membros WHERE liga_id = ?", [liga_id])
+        con.execute("DELETE FROM resenha_fc_ligas WHERE liga_id = ?", [liga_id])
+
+    return {"ok": True, "ligaId": liga_id, "nome": nome_liga}
+
+
 # ==================== APURAÇÃO GLOBAL DA RODADA (TODOS OS USUÁRIOS) ====================
 
 

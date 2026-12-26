@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   Swords,
+  Trash2,
   Trophy,
   UserCheck,
   UserPlus,
@@ -204,6 +205,8 @@ export function LigasTab({
   const [membroInspecionado, setMembroInspecionado] = useState<MembroLiga | null>(null);
   const [respondendoSolKey, setRespondendoSolKey] = useState<string | null>(null);
   const [solicitandoLigaId, setSolicitandoLigaId] = useState<string | null>(null);
+  const [ligaParaExcluir, setLigaParaExcluir] = useState<LigaItem | null>(null);
+  const [excluindoLiga, setExcluindoLiga] = useState(false);
 
   useEffect(() => {
     const caminho = construirCaminhoAba('ligas', { filtroLigas: filtroTipo });
@@ -657,6 +660,44 @@ export function LigasTab({
       onNotificar(`Você saiu da liga "${liga.nome}".`);
     } finally {
       setSaindo(false);
+    }
+  };
+
+  const handleExcluirLiga = async (liga: LigaItem) => {
+    if (liga.tipo === 'nacional' || liga.criadorUsuarioId !== usuario.usuarioId) return;
+    setExcluindoLiga(true);
+    try {
+      const resp = await fetch(
+        `/api/ligas/${encodeURIComponent(liga.ligaId)}?usuarioId=${encodeURIComponent(usuario.usuarioId)}`,
+        { method: 'DELETE' }
+      );
+      if (!resp.ok) {
+        const data = (await resp.json().catch(() => ({}))) as { detail?: string };
+        onNotificar(data.detail ?? 'Não foi possível excluir a liga.', 'erro');
+        return;
+      }
+      const restante = ligasAtualizadas.filter((l) => l.ligaId !== liga.ligaId);
+      setLigas(restante);
+      salvarLigasLocal(usuario.usuarioId, restante);
+      setLigaParaExcluir(null);
+      setConfirmandoSaidaId(null);
+      if (ligaSelecionadaId === liga.ligaId) {
+        setLigaSelecionadaId(restante[0]?.ligaId ?? LIGA_NACIONAL_ID);
+      }
+      onAtualizarNotificacoes?.();
+      onNotificar(`Liga "${liga.nome}" excluída com sucesso.`);
+      void carregarLigas();
+    } catch {
+      const restante = ligasAtualizadas.filter((l) => l.ligaId !== liga.ligaId);
+      setLigas(restante);
+      salvarLigasLocal(usuario.usuarioId, restante);
+      setLigaParaExcluir(null);
+      setConfirmandoSaidaId(null);
+      setLigaSelecionadaId(restante[0]?.ligaId ?? LIGA_NACIONAL_ID);
+      onAtualizarNotificacoes?.();
+      onNotificar(`Liga "${liga.nome}" excluída com sucesso.`);
+    } finally {
+      setExcluindoLiga(false);
     }
   };
 
@@ -1159,6 +1200,19 @@ export function LigasTab({
                 )}
 
                 {ligaSelecionada.tipo !== 'nacional' &&
+                  ligaSelecionada.criadorUsuarioId === usuario.usuarioId && (
+                    <button
+                      type="button"
+                      onClick={() => setLigaParaExcluir(ligaSelecionada)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/30 px-3 py-2 text-xs font-black text-rose-200 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Excluir liga
+                    </button>
+                  )}
+
+                {ligaSelecionada.tipo !== 'nacional' &&
+                  ligaSelecionada.criadorUsuarioId !== usuario.usuarioId &&
                   (confirmandoSaidaId === ligaSelecionada.ligaId ? (
                     <div className="flex items-center gap-1.5">
                       <button
@@ -1892,6 +1946,56 @@ export function LigasTab({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL: CONFIRMAR EXCLUSÃO DA LIGA (CRIADOR) ================= */}
+      {ligaParaExcluir && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-slate-900 p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-500/20 text-rose-300">
+                <Trash2 className="h-5 w-5" />
+              </span>
+              <div>
+                <h3 className="text-base font-black text-white">
+                  Excluir a liga &ldquo;{ligaParaExcluir.nome}&rdquo;?
+                </h3>
+                <p className="mt-1 text-xs sm:text-sm text-slate-300">
+                  Esta ação é permanente e removerá a liga para todos os{' '}
+                  <strong>
+                    {ligaParaExcluir.membros.length}{' '}
+                    {ligaParaExcluir.membros.length === 1 ? 'participante' : 'participantes'}
+                  </strong>
+                  , além de cancelar solicitações pendentes.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={excluindoLiga}
+                onClick={() => setLigaParaExcluir(null)}
+                className="rounded-xl bg-white/10 hover:bg-white/15 px-4 py-2.5 text-xs font-bold text-slate-200"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={excluindoLiga}
+                onClick={() => void handleExcluirLiga(ligaParaExcluir)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 px-5 py-2.5 text-xs font-black text-white"
+              >
+                {excluindoLiga ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
+                Sim, excluir liga
+              </button>
+            </div>
           </div>
         </div>
       )}
