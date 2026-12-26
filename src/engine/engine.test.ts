@@ -3,10 +3,13 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_CONFIG } from '../config/appConfig';
 import {
+  aplicarEdicoesNaAgenda,
   aplicarTransferenciasMercado,
   calcularClubesRemovidosDaRodada,
   calcularSuspensoesAutomaticasSumula,
   distribuirDefensoresNosSlots,
+  filtrarJogosCalendario,
+  mercadoEstaFechadoPorConfig,
   normalizarTextoBusca,
   ordenarOpcoesPorSugestao,
   sugerirOrdemPosicoesEmMassa,
@@ -1875,5 +1878,125 @@ describe('Súmula (suspensão automática por cartões) e Calendário (jogos vá
       subAbaEditor: 'calendario',
     });
     expect(construirCaminhoAba('editar', { subAbaEditor: 'calendario' })).toBe('/editar/calendario');
+  });
+});
+
+describe('Temporada 2027: fechamento automático do mercado, calendário editável, agenda 380 jogos e desempate CBF', () => {
+  it('fecha automaticamente na data e horário programados e abre imediatamente ao limpar fechamento', () => {
+    const cfg = {
+      temporada: 2027,
+      rodada: 1,
+      fechamentoEm: '2027-01-30T15:00:00-03:00',
+      fechadoManual: false,
+    };
+    const antes = Date.parse('2027-01-30T14:59:59-03:00');
+    const noInstante = Date.parse('2027-01-30T15:00:00-03:00');
+    const depois = Date.parse('2027-01-30T16:00:00-03:00');
+
+    expect(mercadoEstaFechadoPorConfig(cfg, antes)).toBe(false);
+    expect(mercadoEstaFechadoPorConfig(cfg, noInstante)).toBe(true);
+    expect(mercadoEstaFechadoPorConfig(cfg, depois)).toBe(true);
+
+    // Após o admin confirmar "Abrir mercado"
+    const aberto = {
+      temporada: 2027,
+      rodada: 1,
+      fechamentoEm: null,
+      fechadoManual: false,
+    };
+    expect(mercadoEstaFechadoPorConfig(aberto, depois)).toBe(false);
+
+    // Rota /editar/fechamento
+    expect(parsearRota('/editar/fechamento')).toMatchObject({
+      aba: 'editar',
+      subAbaEditor: 'fechamento',
+    });
+    expect(construirCaminhoAba('editar', { subAbaEditor: 'fechamento' })).toBe('/editar/fechamento');
+  });
+
+  it('aplica edições do calendário (adiado = Sem data) e filtra por clube geral, mandante, visitante e adiados', () => {
+    const base = [
+      { idJogo: 1, rodada: 1, data: '2027-01-30', hora: null, estadio: null, idMandante: 10, idVisitante: 20 },
+      { idJogo: 2, rodada: 1, data: '2027-01-31', hora: null, estadio: null, idMandante: 30, idVisitante: 10 },
+      { idJogo: 3, rodada: 2, data: '2027-02-06', hora: null, estadio: null, idMandante: 20, idVisitante: 30 },
+    ];
+    const editada = aplicarEdicoesNaAgenda(base, [
+      {
+        idJogo: 1,
+        rodada: 1,
+        data: '2027-01-30',
+        hora: '19:00',
+        adiado: true,
+        idMandante: 10,
+        idVisitante: 20,
+        valido: true,
+      },
+    ]);
+
+    // Jogo 1 marcado como adiado fica sem data e sem hora
+    expect(editada[0]?.adiado).toBe(true);
+    expect(editada[0]?.data).toBe('');
+    expect(editada[0]?.hora).toBeNull();
+
+    // Filtros: geral, somente mandante, somente visitante, somente adiados
+    expect(filtrarJogosCalendario(editada, { idClube: 10, modoClube: 'geral' }).map((j) => j.idJogo)).toEqual([1, 2]);
+    expect(filtrarJogosCalendario(editada, { idClube: 10, modoClube: 'mandante' }).map((j) => j.idJogo)).toEqual([1]);
+    expect(filtrarJogosCalendario(editada, { idClube: 10, modoClube: 'visitante' }).map((j) => j.idJogo)).toEqual([2]);
+    expect(filtrarJogosCalendario(editada, { somenteAdiados: true }).map((j) => j.idJogo)).toEqual([1]);
+  });
+
+  it('calcula aproveitamento com 1 casa decimal e aplica confronto direto + cartões no desempate', () => {
+    const clubes = [
+      { id: 1, nome: 'Alpha' },
+      { id: 2, nome: 'Beta' },
+      { id: 3, nome: 'Gama' },
+    ];
+    // Beta venceu Alpha por 1x0; Alpha venceu Gama por 1x0; Gama venceu Beta por 1x0?
+    // Para testar empate entre 2 clubes (Alpha e Beta com 3 pts, 1V, SG 0, GP 1):
+    // Beta 1x0 Alpha; Alpha 1x0 Gama; Beta 0x1 Gama? Não, aí todos ficam com 3 pts (3 clubes!).
+    // Com 4 clubes: Alpha e Beta empatam em 3 pts, 1V, SG 0, GP 1, e Beta venceu Alpha no confronto direto!
+    const clubes4 = [...clubes, { id: 4, nome: 'Delta' }];
+    const tabH2H = calcularClassificacao(clubes4, [
+      { idMandante: 2, idVisitante: 1, golsMandante: 1, golsVisitante: 0 }, // Beta vence Alpha
+      { idMandante: 1, idVisitante: 3, golsMandante: 1, golsVisitante: 0 }, // Alpha vence Gama
+      { idMandante: 4, idVisitante: 2, golsMandante: 1, golsVisitante: 0 }, // Delta vence Beta
+      { idMandante: 4, idVisitante: 3, golsMandante: 2, golsVisitante: 0 }, // Delta vence Gama (6 pts)
+    ]);
+    // 1º Delta (6 pts, 100.0%), 2º Beta (3 pts, venceu Alpha no confronto direto!), 3º Alpha (3 pts), 4º Gama (0 pts)
+    expect(tabH2H.map((l) => l.nomeClube)).toEqual(['Delta', 'Beta', 'Alpha', 'Gama']);
+    expect(tabH2H[0]?.aproveitamento).toBe(100);
+    expect(tabH2H[1]?.aproveitamento).toBe(50);
+
+    // Empate nos 4 critérios sem confronto direto -> decide por menos cartões vermelhos, depois amarelos
+    const tabCartoes = calcularClassificacao(
+      [
+        { id: 1, nome: 'Clube A' },
+        { id: 2, nome: 'Clube B' },
+      ],
+      [],
+      {
+        1: { vermelhos: 1, amarelos: 0 },
+        2: { vermelhos: 0, amarelos: 5 },
+      }
+    );
+    expect(tabCartoes[0]?.nomeClube).toBe('Clube B');
+  });
+
+  it('valida o arquivo bootstrap-2027.json com os 20 clubes normalizados e 380 jogos', () => {
+    const caminho = path.resolve(__dirname, '../../public/data/bootstrap-2027.json');
+    if (!fs.existsSync(caminho)) return;
+    const boot27 = JSON.parse(fs.readFileSync(caminho, 'utf-8')) as BootstrapDados;
+    expect(boot27.clubes).toHaveLength(20);
+    expect(boot27.agenda).toHaveLength(380);
+    const nomes = new Set(boot27.clubes.map((c) => c.nome));
+    expect(nomes.has('Atlético')).toBe(true);
+    expect(nomes.has('Bragantino')).toBe(true);
+    expect(nomes.has('Novorizontino')).toBe(true);
+    expect(nomes.has('Athletico-PR')).toBe(true);
+    expect(nomes.has('Vila Nova-GO')).toBe(true);
+    expect(nomes.has('Fortaleza')).toBe(true);
+    expect(nomes.has('Juventude')).toBe(true);
+    // Todos os jogos de 2027 começam com hora em branco
+    expect(boot27.agenda.every((j) => j.hora === null)).toBe(true);
   });
 });

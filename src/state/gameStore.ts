@@ -85,18 +85,23 @@ export function criarEstadoInicial(bootstrap: BootstrapDados): EstadoJogo {
   };
 }
 
-function chaveStorageEstado(usuarioId?: string | null): string {
+function chaveStorageEstado(
+  usuarioId?: string | null,
+  temporada: number = APP_CONFIG.season.year
+): string {
   const uid = (usuarioId ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-  if (!uid || uid === 'principal') return APP_CONFIG.storageKey;
-  return `${APP_CONFIG.storageKey}_${uid}`;
+  const sufixoTemp = temporada === APP_CONFIG.season.year ? '' : `_${temporada}`;
+  if (!uid || uid === 'principal') return `${APP_CONFIG.storageKey}${sufixoTemp}`;
+  return `${APP_CONFIG.storageKey}${sufixoTemp}_${uid}`;
 }
 
 export function carregarEstadoLocal(
   bootstrap: BootstrapDados,
-  usuarioId?: string | null
+  usuarioId?: string | null,
+  temporada: number = APP_CONFIG.season.year
 ): EstadoJogo {
   try {
-    const chave = chaveStorageEstado(usuarioId);
+    const chave = chaveStorageEstado(usuarioId, temporada);
     const bruto = localStorage.getItem(chave);
     if (!bruto) return criarEstadoInicial(bootstrap);
     const parsed = JSON.parse(bruto) as Partial<EstadoJogo>;
@@ -118,8 +123,12 @@ export function carregarEstadoLocal(
   }
 }
 
-export function salvarEstadoLocal(estado: EstadoJogo, usuarioId?: string | null): void {
-  const chave = chaveStorageEstado(usuarioId);
+export function salvarEstadoLocal(
+  estado: EstadoJogo,
+  usuarioId?: string | null,
+  temporada: number = APP_CONFIG.season.year
+): void {
+  const chave = chaveStorageEstado(usuarioId, temporada);
   try {
     localStorage.setItem(chave, JSON.stringify(estado));
   } catch {

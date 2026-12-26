@@ -131,10 +131,10 @@ export function montarPayloadProgresso(
   usuarioId: string,
   estado: EstadoJogo,
   bootstrap: BootstrapDados,
-  opcoes?: { incluirTodoHistorico?: boolean; rodadasEspecificas?: number[] }
+  opcoes?: { incluirTodoHistorico?: boolean; rodadasEspecificas?: number[]; temporada?: number }
 ) {
   const uid = normalizarUsuarioId(usuarioId);
-  const temporada = APP_CONFIG.season.year;
+  const temporada = opcoes?.temporada ?? APP_CONFIG.season.year;
   const tecMap = new Map(bootstrap.tecnicos.map((t) => [t.id, t]));
 
   const custoAtual = calcularCustoEscalacao(
@@ -226,17 +226,20 @@ export function montarPayloadProgresso(
 }
 
 export async function buscarProgressoBanco(
-  usuarioId: string
+  usuarioId: string,
+  temporada: number = APP_CONFIG.season.year
 ): Promise<ProgressoBancoResposta | null> {
   const uid = encodeURIComponent(normalizarUsuarioId(usuarioId));
-  const resp = await fetch(`/api/progresso?usuarioId=${uid}&temporada=${APP_CONFIG.season.year}`);
+  const resp = await fetch(`/api/progresso?usuarioId=${uid}&temporada=${temporada}`);
   if (!resp.ok) return null;
   return (await resp.json()) as ProgressoBancoResposta;
 }
 
-export async function buscarRodadaReferenciaBanco(): Promise<number | null> {
+export async function buscarRodadaReferenciaBanco(
+  temporada: number = APP_CONFIG.season.year
+): Promise<number | null> {
   try {
-    const resp = await fetch(`/api/rodada-referencia?temporada=${APP_CONFIG.season.year}`);
+    const resp = await fetch(`/api/rodada-referencia?temporada=${temporada}`);
     if (!resp.ok) return null;
     const data = (await resp.json()) as { ok?: boolean; rodadaReferencia?: number };
     if (data.ok && typeof data.rodadaReferencia === 'number' && data.rodadaReferencia >= 1) {
@@ -252,7 +255,7 @@ export async function salvarProgressoBanco(
   usuarioId: string,
   estado: EstadoJogo,
   bootstrap: BootstrapDados,
-  opcoes?: { incluirTodoHistorico?: boolean; rodadasEspecificas?: number[] }
+  opcoes?: { incluirTodoHistorico?: boolean; rodadasEspecificas?: number[]; temporada?: number }
 ): Promise<{ ok: boolean; atualizadoEm?: string; totalEscalacoes?: number; erro?: string }> {
   const body = montarPayloadProgresso(usuarioId, estado, bootstrap, opcoes);
   const resp = await fetch('/api/progresso', {
@@ -276,9 +279,12 @@ export async function salvarProgressoBanco(
   };
 }
 
-export async function apagarProgressoBanco(usuarioId: string): Promise<boolean> {
+export async function apagarProgressoBanco(
+  usuarioId: string,
+  temporada: number = APP_CONFIG.season.year
+): Promise<boolean> {
   const uid = encodeURIComponent(normalizarUsuarioId(usuarioId));
-  const resp = await fetch(`/api/progresso?usuarioId=${uid}&temporada=${APP_CONFIG.season.year}`, {
+  const resp = await fetch(`/api/progresso?usuarioId=${uid}&temporada=${temporada}`, {
     method: 'DELETE',
   });
   return resp.ok;

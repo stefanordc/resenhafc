@@ -1,4 +1,4 @@
-import type { JogadorCatalogo, PosicaoDetalhada } from './types';
+import type { JogadorCatalogo, PartidaAgenda, PosicaoDetalhada } from './types';
 
 export type StatusDisponibilidade = 'disponivel' | 'suspenso' | 'lesionado';
 export type StatusIndisponivel = 'suspenso' | 'lesionado';
@@ -109,6 +109,117 @@ export interface SuspensaoAutomaticaItem {
 export interface JogoDesmarcadoCalendario {
   rodada: number;
   idJogo: number;
+}
+
+export interface MercadoConfigRodada {
+  temporada: number;
+  rodada: number;
+  fechamentoEm: string | null;
+  fechadoManual: boolean;
+  abertoEm?: string | null;
+  atualizadoEm?: string | null;
+}
+
+export interface CalendarioEdicaoJogo {
+  idJogo: number;
+  rodada: number;
+  data: string;
+  hora: string | null;
+  adiado: boolean;
+  idMandante: number | null;
+  idVisitante: number | null;
+  valido: boolean;
+  atualizadoEm?: string | null;
+}
+
+export type ModoFiltroClubeCalendario = 'geral' | 'mandante' | 'visitante';
+
+/**
+ * Determina se o mercado está fechado no instante `agoraMs` com base na
+ * configuração da rodada (fechamento manual ou data/horário automático).
+ */
+export function mercadoEstaFechadoPorConfig(
+  config: MercadoConfigRodada | null | undefined,
+  agoraMs: number = Date.now()
+): boolean {
+  if (!config) return false;
+  if (config.fechadoManual) return true;
+  if (!config.fechamentoEm) return false;
+  const raw = config.fechamentoEm.trim();
+  if (!raw) return false;
+  // Interpreta string sem timezone explícito como horário de Brasília (-03:00)
+  const normalizado =
+    /[zZ]$|[+-]\d{2}:\d{2}$/.test(raw)
+      ? raw
+      : raw.length === 16
+        ? `${raw}:00-03:00`
+        : `${raw}-03:00`;
+  const ts = Date.parse(normalizado);
+  if (!Number.isFinite(ts)) return false;
+  return agoraMs >= ts;
+}
+
+/**
+ * Aplica edições salvas do Calendário (rodada, data, hora, adiado, mandante, visitante)
+ * sobre a agenda base da temporada. Jogos marcados como adiados ficam com data vazia ("Sem data").
+ */
+export function aplicarEdicoesNaAgenda(
+  agendaBase: PartidaAgenda[],
+  edicoes: CalendarioEdicaoJogo[]
+): PartidaAgenda[] {
+  if (!edicoes || edicoes.length === 0) return agendaBase;
+  const mapa = new Map<number, CalendarioEdicaoJogo>();
+  for (const ed of edicoes) {
+    mapa.set(ed.idJogo, ed);
+  }
+  return agendaBase.map((p) => {
+    const ed = mapa.get(p.idJogo);
+    if (!ed) return p;
+    const adiado = Boolean(ed.adiado);
+    return {
+      ...p,
+      rodada: ed.rodada || p.rodada,
+      data: adiado ? '' : ed.data ?? '',
+      hora: adiado ? null : ed.hora || null,
+      adiado,
+      idMandante: ed.idMandante ?? p.idMandante,
+      idVisitante: ed.idVisitante ?? p.idVisitante,
+    };
+  });
+}
+
+/**
+ * Filtra jogos da agenda por rodada, clube (geral / somente mandante / somente visitante)
+ * e somente jogos adiados.
+ */
+export function filtrarJogosCalendario<
+  T extends Pick<PartidaAgenda, 'rodada' | 'idMandante' | 'idVisitante' | 'adiado'>
+>(
+  jogos: T[],
+  filtros: {
+    rodada?: number | 'TODAS';
+    idClube?: number;
+    modoClube?: ModoFiltroClubeCalendario;
+    somenteAdiados?: boolean;
+  }
+): T[] {
+  const { rodada, idClube = 0, modoClube = 'geral', somenteAdiados = false } = filtros;
+  return jogos.filter((j) => {
+    if (rodada !== undefined && rodada !== 'TODAS' && j.rodada !== rodada) {
+      return false;
+    }
+    if (somenteAdiados && !j.adiado) {
+      return false;
+    }
+    if (idClube > 0) {
+      if (modoClube === 'mandante' && j.idMandante !== idClube) return false;
+      if (modoClube === 'visitante' && j.idVisitante !== idClube) return false;
+      if (modoClube === 'geral' && j.idMandante !== idClube && j.idVisitante !== idClube) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 /**

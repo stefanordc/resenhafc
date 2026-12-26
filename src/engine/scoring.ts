@@ -176,10 +176,12 @@ export function calcularClassificacao(
   partidasReveladas: Pick<
     PartidaResultado,
     'idMandante' | 'idVisitante' | 'golsMandante' | 'golsVisitante'
-  >[]
+  >[],
+  cartoesPorClube?: Record<number, { vermelhos: number; amarelos: number }>
 ): ClassificacaoLinha[] {
   const mapa = new Map<number, ClassificacaoLinha>();
   for (const c of clubes) {
+    const cart = cartoesPorClube?.[c.id];
     mapa.set(c.id, {
       posicao: 0,
       idClube: c.id,
@@ -192,9 +194,16 @@ export function calcularClassificacao(
       golsPro: 0,
       golsContra: 0,
       saldoGols: 0,
+      aproveitamento: 0,
+      cartoesVermelhos: cart?.vermelhos ?? 0,
+      cartoesAmarelos: cart?.amarelos ?? 0,
       metade: 'baixo',
     });
   }
+
+  // Confronto direto por par ordenado "menorId:maiorId"
+  const h2h = new Map<string, { ptsA: number; ptsB: number; sgA: number; sgB: number; jogos: number }>();
+  const chavePar = (a: number, b: number) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 
   for (const p of partidasReveladas) {
     const mand = mapa.get(p.idMandante);
@@ -208,32 +217,89 @@ export function calcularClassificacao(
     vis.golsPro += p.golsVisitante;
     vis.golsContra += p.golsMandante;
 
+    let ptsMand = 0;
+    let ptsVis = 0;
     if (p.golsMandante > p.golsVisitante) {
+      ptsMand = 3;
       mand.pontos += 3;
       mand.vitorias += 1;
       vis.derrotas += 1;
     } else if (p.golsVisitante > p.golsMandante) {
+      ptsVis = 3;
       vis.pontos += 3;
       vis.vitorias += 1;
       mand.derrotas += 1;
     } else {
+      ptsMand = 1;
+      ptsVis = 1;
       mand.pontos += 1;
       vis.pontos += 1;
       mand.empates += 1;
       vis.empates += 1;
     }
+
+    const k = chavePar(p.idMandante, p.idVisitante);
+    const reg = h2h.get(k) ?? { ptsA: 0, ptsB: 0, sgA: 0, sgB: 0, jogos: 0 };
+    reg.jogos += 1;
+    if (p.idMandante < p.idVisitante) {
+      reg.ptsA += ptsMand;
+      reg.ptsB += ptsVis;
+      reg.sgA += p.golsMandante - p.golsVisitante;
+      reg.sgB += p.golsVisitante - p.golsMandante;
+    } else {
+      reg.ptsB += ptsMand;
+      reg.ptsA += ptsVis;
+      reg.sgB += p.golsMandante - p.golsVisitante;
+      reg.sgA += p.golsVisitante - p.golsMandante;
+    }
+    h2h.set(k, reg);
   }
 
   const lista = Array.from(mapa.values());
   for (const l of lista) {
     l.saldoGols = l.golsPro - l.golsContra;
+    l.aproveitamento =
+      l.jogos > 0 ? Math.round(((l.pontos / (l.jogos * 3)) * 100 + Number.EPSILON) * 10) / 10 : 0;
   }
 
+  // Conta grupos empatados nos 4 primeiros critérios para aplicar confronto direto apenas quando empate for entre 2 clubes
+  const contagemGrupo = new Map<string, number>();
+  for (const l of lista) {
+    const grp = `${l.pontos}|${l.vitorias}|${l.saldoGols}|${l.golsPro}`;
+    contagemGrupo.set(grp, (contagemGrupo.get(grp) ?? 0) + 1);
+  }
+
+  // Critérios de desempate oficiais do Brasileirão (CBF):
+  // 1. Pontos -> 2. Vitórias -> 3. Saldo de gols -> 4. Gols marcados ->
+  // 5. Confronto direto (empate entre 2 clubes) -> 6. Menos cartões vermelhos ->
+  // 7. Menos cartões amarelos -> 8. Ordem alfabética
   lista.sort((a, b) => {
     if (b.pontos !== a.pontos) return b.pontos - a.pontos;
     if (b.vitorias !== a.vitorias) return b.vitorias - a.vitorias;
     if (b.saldoGols !== a.saldoGols) return b.saldoGols - a.saldoGols;
     if (b.golsPro !== a.golsPro) return b.golsPro - a.golsPro;
+
+    const grp = `${a.pontos}|${a.vitorias}|${a.saldoGols}|${a.golsPro}`;
+    if ((contagemGrupo.get(grp) ?? 0) === 2) {
+      const reg = h2h.get(chavePar(a.idClube, b.idClube));
+      if (reg && reg.jogos > 0) {
+        const ptsA = a.idClube < b.idClube ? reg.ptsA : reg.ptsB;
+        const ptsB = a.idClube < b.idClube ? reg.ptsB : reg.ptsA;
+        if (ptsB !== ptsA) return ptsB - ptsA;
+        const sgA = a.idClube < b.idClube ? reg.sgA : reg.sgB;
+        const sgB = a.idClube < b.idClube ? reg.sgB : reg.sgA;
+        if (sgB !== sgA) return sgB - sgA;
+      }
+    }
+
+    const cvA = a.cartoesVermelhos ?? 0;
+    const cvB = b.cartoesVermelhos ?? 0;
+    if (cvA !== cvB) return cvA - cvB;
+
+    const caA = a.cartoesAmarelos ?? 0;
+    const caB = b.cartoesAmarelos ?? 0;
+    if (caA !== caB) return caA - caB;
+
     return a.nomeClube.localeCompare(b.nomeClube, 'pt-BR');
   });
 

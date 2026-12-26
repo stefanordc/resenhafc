@@ -5,6 +5,7 @@ import {
   Filter,
   GripVertical,
   HeartPulse,
+  Lock,
   Search,
   UserCheck,
   UserPlus,
@@ -34,6 +35,7 @@ type OrdenacaoMercado = 'preco_desc' | 'preco_asc' | 'meta_asc' | 'media_desc' |
 
 interface MarketPanelProps {
   confirmada: boolean;
+  mercadoFechado?: boolean;
   modoReserva: boolean;
   filtroPosicao: FiltroPosicaoMercado;
   tetoPrecoInicial?: number;
@@ -82,6 +84,7 @@ interface ItemLista {
 
 export function MarketPanel({
   confirmada: _confirmada,
+  mercadoFechado = false,
   modoReserva,
   filtroPosicao,
   tetoPrecoInicial,
@@ -544,9 +547,9 @@ export function MarketPanel({
               return (
                 <div
                   key={`${item.tipo}-${item.id}`}
-                  draggable={!jaNoTime && !indisp && !foraDoOrcamento}
+                  draggable={!mercadoFechado && !jaNoTime && !indisp && !foraDoOrcamento}
                   onDragStart={(e) => {
-                    if (indisp || foraDoOrcamento) return;
+                    if (mercadoFechado || indisp || foraDoOrcamento) return;
                     e.dataTransfer.setData('text/resenha-tipo', item.tipo);
                     e.dataTransfer.setData('text/resenha-id', String(item.id));
                     e.dataTransfer.effectAllowed = 'copy';
@@ -574,7 +577,7 @@ export function MarketPanel({
                     }`}
                   >
                     <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-                      {!jaNoTime && !indisp && !foraDoOrcamento && (
+                      {!mercadoFechado && !jaNoTime && !indisp && !foraDoOrcamento && (
                         <GripVertical className="hidden lg:block h-4 w-4 shrink-0 text-slate-600 cursor-grab" />
                       )}
                       <button
@@ -666,7 +669,12 @@ export function MarketPanel({
                       </div>
 
                       <div>
-                        {jaNoTime ? (
+                        {mercadoFechado ? (
+                          <span className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-lg bg-rose-500/15 px-2.5 py-2 text-[11px] font-black text-rose-200 ring-1 ring-rose-400/35 select-none">
+                            <Lock className="h-3.5 w-3.5 shrink-0" />
+                            <span className="hidden sm:inline">Fechado</span>
+                          </span>
+                        ) : jaNoTime ? (
                           <button
                             type="button"
                             onClick={() =>

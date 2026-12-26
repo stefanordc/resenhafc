@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardList,
+  Clock,
   HeartPulse,
   Loader2,
   Lock,
@@ -29,12 +30,14 @@ import type {
 } from '../engine';
 import {
   OPCOES_POSICAO_BASE,
+  mercadoEstaFechadoPorConfig,
   normalizarTextoBusca,
   ordenarOpcoesPorSugestao,
   sugerirOrdemPosicoesEmMassa,
   type CartaoSumulaRegistro,
   type GolSumulaRegistro,
   type JogoDesmarcadoCalendario,
+  type MercadoConfigRodada,
   type RegistroIndisponibilidade,
   type StatusDisponibilidade,
   type SumulaJogoRegistro,
@@ -44,6 +47,7 @@ import {
 import { ClubBadge, PersonAvatar, PosicaoBadge } from './BrandMark';
 import {
   CalendarioEditorPanel,
+  FechamentoMercadoEditorPanel,
   SumulaEditorPanel,
 } from './EditorSumulaCalendarioPanels';
 import {
@@ -75,6 +79,7 @@ type ItemEdicao =
   | { tipo: 'tecnico'; dado: TecnicoCatalogo };
 
 interface EditorJogadoresTabProps {
+  temporadaAtiva: 2026 | 2027;
   jogadores: JogadorCatalogo[];
   tecnicos: TecnicoCatalogo[];
   clubes: Clube[];
@@ -86,6 +91,8 @@ interface EditorJogadoresTabProps {
   transferenciasMercado: TransferenciaMercadoRegistro[];
   sumulasSalvas: SumulaJogoRegistro[];
   jogosDesmarcados: JogoDesmarcadoCalendario[];
+  mercadoConfig: MercadoConfigRodada | null;
+  agoraMs: number;
   edicoesSalvas: Record<number, EdicaoJogador>;
   edicoesTecnicosSalvas: Record<number, EdicaoTecnico>;
   rodadaAtual: number;
@@ -93,6 +100,23 @@ interface EditorJogadoresTabProps {
   indisponiveisPorJogador: Record<number, RegistroIndisponibilidade>;
   carregandoDisponibilidade?: boolean;
   apiConectada: boolean;
+  onTrocarTemporadaEditor: (temp: 2026 | 2027) => void;
+  onSalvarMercadoConfig: (params: {
+    rodada: number;
+    fechamentoEm: string | null;
+    fechadoManual?: boolean;
+  }) => Promise<{ ok: boolean; erro?: string }>;
+  onAbrirMercado: (rodada: number) => Promise<{ ok: boolean; erro?: string }>;
+  onSalvarEdicaoCalendario: (params: {
+    idJogo: number;
+    rodada: number;
+    data: string;
+    hora: string | null;
+    adiado: boolean;
+    idMandante: number;
+    idVisitante: number;
+    valido: boolean;
+  }) => Promise<{ ok: boolean; erro?: string }>;
   onTrocarRodadaDisponibilidade: (rodada: number) => void;
   onAtualizarDisponibilidade: (
     rodada: number,
@@ -145,6 +169,7 @@ const OPCOES_POSICAO = OPCOES_POSICAO_BASE;
 const POR_PAGINA = 40;
 
 export function EditorJogadoresTab({
+  temporadaAtiva,
   jogadores,
   tecnicos,
   clubes,
@@ -156,6 +181,8 @@ export function EditorJogadoresTab({
   transferenciasMercado,
   sumulasSalvas,
   jogosDesmarcados,
+  mercadoConfig,
+  agoraMs,
   edicoesSalvas,
   edicoesTecnicosSalvas,
   rodadaAtual,
@@ -163,6 +190,10 @@ export function EditorJogadoresTab({
   indisponiveisPorJogador,
   carregandoDisponibilidade = false,
   apiConectada,
+  onTrocarTemporadaEditor,
+  onSalvarMercadoConfig,
+  onAbrirMercado,
+  onSalvarEdicaoCalendario,
   onTrocarRodadaDisponibilidade,
   onAtualizarDisponibilidade,
   onCriarTransferenciaMercado,
@@ -176,10 +207,25 @@ export function EditorJogadoresTab({
   onRestaurarEdicaoTecnico,
   onReconectarApi,
 }: EditorJogadoresTabProps) {
-  // Aba padrão ao abrir a página Editar: Disponibilidade (sincronizada com a URL)
-  const [subAba, setSubAba] = useState<SubAbaEditor>(
-    () => parsearRota(obterPathnameAtual()).subAbaEditor ?? 'disponibilidade'
-  );
+  // Em 2027, a primeira aba padrão é Fechamento do Mercado; em 2026, Disponibilidade
+  const [subAba, setSubAba] = useState<SubAbaEditor>(() => {
+    const rotaSub = parsearRota(obterPathnameAtual()).subAbaEditor;
+    if (temporadaAtiva === 2027) {
+      return rotaSub && rotaSub !== 'disponibilidade' ? rotaSub : 'fechamento';
+    }
+    return rotaSub && rotaSub !== 'fechamento' ? rotaSub : 'disponibilidade';
+  });
+
+  useEffect(() => {
+    if (temporadaAtiva === 2027) {
+      setSubAba('fechamento');
+    } else if (subAba === 'fechamento') {
+      setSubAba('disponibilidade');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [temporadaAtiva]);
+
+  const mercadoEstaFechado = mercadoEstaFechadoPorConfig(mercadoConfig, agoraMs);
 
   useEffect(() => {
     const caminho = construirCaminhoAba('editar', { subAbaEditor: subAba });
@@ -741,9 +787,69 @@ export function EditorJogadoresTab({
 
   return (
     <div className="space-y-4">
-      {/* Navegação das 2 sub-abas da página Editar */}
+      {/* Banner da temporada ativa no Editor (isolamento total 2026 vs 2027) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/25 bg-slate-900/95 px-4 py-2.5">
+        <div className="flex items-center gap-2 text-xs sm:text-sm">
+          <span className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-xs font-black text-amber-300 ring-1 ring-amber-400/40">
+            Editando Temporada {temporadaAtiva}
+          </span>
+          <span className="text-slate-300 hidden sm:inline">
+            As alterações feitas aqui valem exclusivamente para {temporadaAtiva}.
+          </span>
+        </div>
+        <div className="inline-flex items-center gap-1 rounded-xl bg-black/50 p-1 text-xs font-black border border-white/10">
+          {([2026, 2027] as const).map((ano) => (
+            <button
+              key={ano}
+              type="button"
+              onClick={() => onTrocarTemporadaEditor(ano)}
+              className={`rounded-lg px-3 py-1 transition-colors ${
+                temporadaAtiva === ano
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {ano}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Navegação das sub-abas da página Editar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-900/90 p-2">
         <div className="flex flex-wrap items-center gap-1.5">
+          {temporadaAtiva === 2027 && (
+            <button
+              type="button"
+              onClick={() => setSubAba('fechamento')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-extrabold transition-all ${
+                subAba === 'fechamento'
+                  ? 'bg-[#16E57D] text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              {mercadoEstaFechado ? (
+                <Lock className="h-4 w-4 shrink-0" />
+              ) : (
+                <Clock className="h-4 w-4 shrink-0" />
+              )}
+              <span>Fechamento do Mercado</span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10px] font-black uppercase ${
+                  mercadoEstaFechado
+                    ? subAba === 'fechamento'
+                      ? 'bg-rose-900/25 text-rose-950'
+                      : 'bg-rose-500/25 text-rose-200'
+                    : subAba === 'fechamento'
+                      ? 'bg-slate-950/15 text-slate-950'
+                      : 'bg-emerald-500/20 text-emerald-300'
+                }`}
+              >
+                {mercadoEstaFechado ? 'Fechado' : 'Aberto'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSubAba('disponibilidade')}
@@ -2139,6 +2245,18 @@ export function EditorJogadoresTab({
         </div>
       )}
 
+      {/* ================= ABA 0 (2027): FECHAMENTO DO MERCADO ================= */}
+      {subAba === 'fechamento' && temporadaAtiva === 2027 && (
+        <FechamentoMercadoEditorPanel
+          temporada={temporadaAtiva}
+          rodadaAtual={rodadaAtual}
+          config={mercadoConfig}
+          agoraMs={agoraMs}
+          onSalvarConfig={onSalvarMercadoConfig}
+          onAbrirMercado={onAbrirMercado}
+        />
+      )}
+
       {/* ================= ABA 4: SÚMULA ================= */}
       {subAba === 'sumula' && (
         <SumulaEditorPanel
@@ -2157,11 +2275,14 @@ export function EditorJogadoresTab({
       {/* ================= ABA 5: CALENDÁRIO ================= */}
       {subAba === 'calendario' && (
         <CalendarioEditorPanel
+          temporada={temporadaAtiva}
           rodadaAtual={rodadaAtual}
           agenda={agenda}
+          clubes={clubes}
           clubesPorId={clubesPorId}
           jogosDesmarcados={jogosDesmarcados}
           onAlternarValidadeJogo={onAlternarValidadeJogoCalendario}
+          onSalvarEdicaoCalendario={onSalvarEdicaoCalendario}
         />
       )}
     </div>

@@ -97,6 +97,7 @@ export interface PartidaAgenda {
   estadio: string | null;
   idMandante: number;
   idVisitante: number;
+  adiado?: boolean;
 }
 
 export interface GolEvento {
@@ -128,6 +129,9 @@ export interface ClassificacaoLinha {
   golsPro: number;
   golsContra: number;
   saldoGols: number;
+  aproveitamento?: number;
+  cartoesVermelhos?: number;
+  cartoesAmarelos?: number;
   metade: MetadeTabela;
 }
 

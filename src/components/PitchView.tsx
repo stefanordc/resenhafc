@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   HeartPulse,
   Info,
+  Lock,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -38,6 +39,8 @@ import { ClubBadge, PersonAvatar, PosicaoBadge } from './BrandMark';
 interface PitchViewProps {
   rodadaAtual: number;
   confirmada: boolean;
+  mercadoFechado?: boolean;
+  fechamentoMercadoTexto?: string | null;
   podeAvancarRodada?: boolean;
   carregandoAvanco: boolean;
   escalacao: Escalacao;
@@ -90,6 +93,8 @@ function nomeCurto(nome: string): string {
 export function PitchView({
   rodadaAtual,
   confirmada,
+  mercadoFechado = false,
+  fechamentoMercadoTexto = null,
   podeAvancarRodada = true,
   carregandoAvanco,
   escalacao,
@@ -151,6 +156,7 @@ export function PitchView({
   ) => {
     e.preventDefault();
     setDragOverSlot(null);
+    if (mercadoFechado) return;
     const tipo = e.dataTransfer.getData('text/resenha-tipo');
     const idNum = Number(e.dataTransfer.getData('text/resenha-id'));
     if (!idNum) return;
@@ -168,6 +174,29 @@ export function PitchView({
 
   return (
     <div className="space-y-4">
+      {/* Banner de Mercado Fechado (ou aviso de horário de fechamento) */}
+      {mercadoFechado ? (
+        <div className="rounded-2xl border border-rose-500/45 bg-rose-950/55 px-4 py-3 flex items-center gap-3 shadow-lg">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/25 text-rose-200">
+            <Lock className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-black text-rose-100">
+              Mercado fechado para a Rodada {rodadaAtual}
+            </div>
+            <div className="text-[11px] sm:text-xs text-rose-200/85">
+              Enquanto o mercado estiver fechado, nenhum técnico pode alterar a escalação do time.
+            </div>
+          </div>
+        </div>
+      ) : fechamentoMercadoTexto ? (
+        <div className="rounded-2xl border border-amber-400/30 bg-amber-950/30 px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-amber-200">
+            Fechamento do mercado: <strong>{fechamentoMercadoTexto}</strong>
+          </span>
+        </div>
+      ) : null}
+
       {/* Barra superior de finanças e formação */}
       <div className="rounded-2xl border border-emerald-500/20 bg-emerald-950/50 p-3 sm:p-4 backdrop-blur-sm">
         <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
@@ -213,8 +242,9 @@ export function PitchView({
                 <button
                   key={f}
                   type="button"
+                  disabled={mercadoFechado}
                   onClick={() => onMudarFormacao(f)}
-                  className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition-transform active:scale-95 ${
+                  className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-extrabold transition-transform active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed ${
                     ativo
                       ? 'bg-amber-400 text-slate-950 shadow-sm'
                       : 'bg-white/10 text-slate-200 hover:bg-white/20'
@@ -229,16 +259,18 @@ export function PitchView({
           <div className="flex items-center justify-end sm:justify-start gap-2 shrink-0">
             <button
               type="button"
+              disabled={mercadoFechado}
               onClick={onAutoEscalar}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/30 hover:bg-emerald-500/30 transition-transform active:scale-95"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-200 ring-1 ring-emerald-400/30 hover:bg-emerald-500/30 disabled:opacity-40 disabled:cursor-not-allowed transition-transform active:scale-95"
             >
               <Sparkles className="h-3.5 w-3.5" />
               Sugerir time
             </button>
             <button
               type="button"
+              disabled={mercadoFechado}
               onClick={onLimparTime}
-              className="inline-flex items-center gap-1 rounded-lg bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 transition-colors"
+              className="inline-flex items-center gap-1 rounded-lg bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Limpar
@@ -320,10 +352,13 @@ export function PitchView({
                       <motion.button
                         key={`${pos}-vaga-${idx}`}
                         type="button"
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.96 }}
-                        onClick={() => onAbrirMercadoPosicao(ehVagaLateral ? 'LAT' : pos, false)}
-                        className={`group flex ${larguraVaga} flex-col items-center justify-center rounded-xl sm:rounded-2xl border-2 border-dashed border-white/40 bg-black/35 px-1 sm:px-2 py-2.5 sm:py-3 text-center backdrop-blur-xs hover:border-amber-300 hover:bg-black/50 transition-colors`}
+                        disabled={mercadoFechado}
+                        whileHover={!mercadoFechado ? { scale: 1.04 } : undefined}
+                        whileTap={!mercadoFechado ? { scale: 0.96 } : undefined}
+                        onClick={() =>
+                          !mercadoFechado && onAbrirMercadoPosicao(ehVagaLateral ? 'LAT' : pos, false)
+                        }
+                        className={`group flex ${larguraVaga} flex-col items-center justify-center rounded-xl sm:rounded-2xl border-2 border-dashed border-white/40 bg-black/35 px-1 sm:px-2 py-2.5 sm:py-3 text-center backdrop-blur-xs hover:border-amber-300 hover:bg-black/50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors`}
                       >
                         <span className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/15 text-white group-hover:bg-amber-400 group-hover:text-slate-950 transition-colors">
                           <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -352,15 +387,17 @@ export function PitchView({
                       transition={{ duration: 0.16 }}
                       className={`group/card relative flex ${larguraVaga} flex-col items-center rounded-xl sm:rounded-2xl bg-slate-950/90 p-1.5 sm:p-2 3xl:p-2.5 text-center shadow-lg ring-1 ring-white/20 backdrop-blur-sm`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => onRemoverTitular(jog.id)}
-                        aria-label={`Remover ${jog.nome}`}
-                        title={`Retirar ${jog.nome} da escalação`}
-                        className="absolute -right-1 -top-1 sm:-right-1.5 sm:-top-1.5 z-10 flex h-5 w-5 sm:h-5.5 sm:w-5.5 items-center justify-center rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-500 opacity-100 lg:opacity-0 lg:group-hover/card:opacity-100 focus-visible:opacity-100 transition-all active:scale-90 cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                      {!mercadoFechado && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoverTitular(jog.id)}
+                          aria-label={`Remover ${jog.nome}`}
+                          title={`Retirar ${jog.nome} da escalação`}
+                          className="absolute -right-1 -top-1 sm:-right-1.5 sm:-top-1.5 z-10 flex h-5 w-5 sm:h-5.5 sm:w-5.5 items-center justify-center rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-500 opacity-100 lg:opacity-0 lg:group-hover/card:opacity-100 focus-visible:opacity-100 transition-all active:scale-90 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onAbrirFichaJogador(jog.id)}
@@ -493,24 +530,26 @@ export function PitchView({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-1.5 shrink-0">
-            {tecEscalado && (
+          {!mercadoFechado && (
+            <div className="flex items-center justify-end gap-1.5 shrink-0">
+              {tecEscalado && (
+                <button
+                  type="button"
+                  onClick={onRemoverTecnico}
+                  className="rounded-lg bg-rose-500/20 px-2.5 py-1.5 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
+                >
+                  Remover
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onRemoverTecnico}
-                className="rounded-lg bg-rose-500/20 px-2.5 py-1.5 text-xs font-bold text-rose-200 hover:bg-rose-500/30"
+                onClick={() => onAbrirMercadoPosicao('TEC', false)}
+                className="rounded-lg bg-purple-500/30 px-3 py-1.5 text-xs font-bold text-purple-100 ring-1 ring-purple-400/40 hover:bg-purple-500/40"
               >
-                Remover
+                {tecEscalado ? 'Trocar' : 'Escolher'}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onAbrirMercadoPosicao('TEC', false)}
-              className="rounded-lg bg-purple-500/30 px-3 py-1.5 text-xs font-bold text-purple-100 ring-1 ring-purple-400/40 hover:bg-purple-500/40"
-            >
-              {tecEscalado ? 'Trocar' : 'Escolher'}
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -585,24 +624,30 @@ export function PitchView({
                         </div>
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoverReserva(pos)}
-                      aria-label={`Remover reserva ${POSICAO_ROTULO[pos]}`}
-                      title={`Retirar ${resJog.nome} do banco`}
-                      className="absolute -right-1.5 -top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-500 opacity-100 lg:opacity-0 lg:group-hover/res:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                    {!mercadoFechado && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoverReserva(pos)}
+                        aria-label={`Remover reserva ${POSICAO_ROTULO[pos]}`}
+                        title={`Retirar ${resJog.nome} do banco`}
+                        className="absolute -right-1.5 -top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-white shadow-md hover:bg-rose-500 opacity-100 lg:opacity-0 lg:group-hover/res:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <button
                     type="button"
-                    disabled={teto === undefined}
-                    onClick={() => onAbrirMercadoPosicao(pos, true, teto)}
+                    disabled={mercadoFechado || teto === undefined}
+                    onClick={() => !mercadoFechado && onAbrirMercadoPosicao(pos, true, teto)}
                     className="w-full rounded-lg border border-dashed border-white/15 py-2 text-xs font-semibold text-slate-300 hover:border-emerald-400 hover:text-emerald-200 disabled:opacity-40 transition-colors"
                   >
-                    {teto === undefined ? 'Escale um titular' : '+ Escolher reserva'}
+                    {mercadoFechado
+                      ? 'Mercado fechado'
+                      : teto === undefined
+                        ? 'Escale um titular'
+                        : '+ Escolher reserva'}
                   </button>
                 )}
               </div>
@@ -653,7 +698,12 @@ export function PitchView({
         )}
 
         <div className="flex flex-col items-stretch gap-2.5">
-          {!confirmada ? (
+          {mercadoFechado ? (
+            <div className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-rose-500/15 px-4 py-3 text-sm font-bold text-rose-200 ring-1 ring-rose-400/35 text-center">
+              <Lock className="h-4 w-4 shrink-0" />
+              Mercado fechado — alterações na escalação estão bloqueadas.
+            </div>
+          ) : !confirmada ? (
             <motion.button
               type="button"
               disabled={!validacao.valida}

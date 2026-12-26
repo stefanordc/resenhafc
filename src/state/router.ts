@@ -11,6 +11,7 @@ export type AbaPrincipalId =
   | 'regras';
 
 export type SubAbaEditorRota =
+  | 'fechamento'
   | 'disponibilidade'
   | 'jogador_posicao'
   | 'mercado'
@@ -155,6 +156,7 @@ export function parsearRota(pathname: string): RotaInterpretada {
   }
   if (seg0 === 'editar') {
     const mapaSub: Record<string, SubAbaEditorRota> = {
+      fechamento: 'fechamento',
       disponibilidade: 'disponibilidade',
       jogadores: 'jogador_posicao',
       mercado: 'mercado',
@@ -205,6 +207,7 @@ export function construirCaminhoAba(
     }
     case 'editar': {
       const mapaSlug: Record<SubAbaEditorRota, string> = {
+        fechamento: 'fechamento',
         disponibilidade: 'disponibilidade',
         jogador_posicao: 'jogadores',
         mercado: 'mercado',

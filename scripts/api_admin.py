@@ -235,6 +235,43 @@ def _garantir_schema(con: duckdb.DuckDBPyConnection) -> None:
             valido BOOLEAN NOT NULL DEFAULT TRUE,
             atualizado_em TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS resenha_fc_jogadores_temporada (
+            id_registro VARCHAR PRIMARY KEY,
+            temporada INTEGER NOT NULL,
+            id_jogador BIGINT NOT NULL,
+            nome_exibicao VARCHAR,
+            posicao_exibicao VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_tecnicos_temporada (
+            id_registro VARCHAR PRIMARY KEY,
+            temporada INTEGER NOT NULL,
+            id_tecnico BIGINT NOT NULL,
+            nome_exibicao VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_mercado_config (
+            id_registro VARCHAR PRIMARY KEY,
+            temporada INTEGER NOT NULL,
+            rodada INTEGER NOT NULL,
+            fechamento_em VARCHAR,
+            fechado_manual BOOLEAN NOT NULL DEFAULT FALSE,
+            aberto_em VARCHAR,
+            atualizado_em TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS resenha_fc_calendario_edicoes (
+            id_registro VARCHAR PRIMARY KEY,
+            temporada INTEGER NOT NULL,
+            id_jogo BIGINT NOT NULL,
+            rodada INTEGER NOT NULL,
+            data_jogo VARCHAR,
+            hora_jogo VARCHAR,
+            adiado BOOLEAN NOT NULL DEFAULT FALSE,
+            id_mandante BIGINT,
+            id_visitante BIGINT,
+            valido BOOLEAN NOT NULL DEFAULT TRUE,
+            atualizado_em TIMESTAMP
+        );
         """
     )
 
@@ -363,15 +400,26 @@ def sincronizar_bootstrap_tecnicos_local(edicoes_tec: dict[int, dict[str, Any]])
         pass
 
 
-def listar_edicoes_tecnicos_db() -> dict[int, dict[str, Any]]:
+def listar_edicoes_tecnicos_db(temporada: int = 2026) -> dict[int, dict[str, Any]]:
     con = get_con()
-    rows = con.execute(
-        """
-        SELECT id_tecnico, nome_exibicao, CAST(atualizado_em AS VARCHAR)
-        FROM resenha_fc_tecnicos
-        ORDER BY id_tecnico
-        """
-    ).fetchall()
+    if int(temporada) == 2026:
+        rows = con.execute(
+            """
+            SELECT id_tecnico, nome_exibicao, CAST(atualizado_em AS VARCHAR)
+            FROM resenha_fc_tecnicos
+            ORDER BY id_tecnico
+            """
+        ).fetchall()
+    else:
+        rows = con.execute(
+            """
+            SELECT id_tecnico, nome_exibicao, CAST(atualizado_em AS VARCHAR)
+            FROM resenha_fc_tecnicos_temporada
+            WHERE temporada = ?
+            ORDER BY id_tecnico
+            """,
+            [int(temporada)],
+        ).fetchall()
     return {
         int(r[0]): {
             "idTecnico": int(r[0]),
@@ -382,15 +430,26 @@ def listar_edicoes_tecnicos_db() -> dict[int, dict[str, Any]]:
     }
 
 
-def listar_edicoes_db() -> dict[int, dict[str, Any]]:
+def listar_edicoes_db(temporada: int = 2026) -> dict[int, dict[str, Any]]:
     con = get_con()
-    rows = con.execute(
-        """
-        SELECT id_jogador, nome_exibicao, posicao_exibicao, CAST(atualizado_em AS VARCHAR)
-        FROM resenha_fc_jogadores
-        ORDER BY id_jogador
-        """
-    ).fetchall()
+    if int(temporada) == 2026:
+        rows = con.execute(
+            """
+            SELECT id_jogador, nome_exibicao, posicao_exibicao, CAST(atualizado_em AS VARCHAR)
+            FROM resenha_fc_jogadores
+            ORDER BY id_jogador
+            """
+        ).fetchall()
+    else:
+        rows = con.execute(
+            """
+            SELECT id_jogador, nome_exibicao, posicao_exibicao, CAST(atualizado_em AS VARCHAR)
+            FROM resenha_fc_jogadores_temporada
+            WHERE temporada = ?
+            ORDER BY id_jogador
+            """,
+            [int(temporada)],
+        ).fetchall()
     return {
         int(r[0]): {
             "idJogador": int(r[0]),
@@ -811,16 +870,19 @@ def health() -> dict[str, Any]:
 
 
 @app.get("/api/tecnicos/edicoes")
-def get_edicoes_tecnicos() -> dict[str, Any]:
+def get_edicoes_tecnicos(
+    temporada: int = Query(default=2026, ge=2020, le=2100),
+) -> dict[str, Any]:
     with _LOCK:
-        edicoes = listar_edicoes_tecnicos_db()
-    return {"edicoes": list(edicoes.values())}
+        edicoes = listar_edicoes_tecnicos_db(temporada)
+    return {"temporada": temporada, "edicoes": list(edicoes.values())}
 
 
 @app.put("/api/tecnicos/{id_tecnico}")
 def salvar_edicao_tecnico(
     id_tecnico: int,
     body: EdicaoTecnicoBody,
+    temporada: int = Query(default=2026, ge=2020, le=2100),
     x_user_email: str | None = Header(default=None, alias="X-User-Email"),
 ) -> dict[str, Any]:
     if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
@@ -835,19 +897,36 @@ def salvar_edicao_tecnico(
     agora = datetime.now(timezone.utc).replace(tzinfo=None)
     with _LOCK:
         con = get_con()
-        con.execute("DELETE FROM resenha_fc_tecnicos WHERE id_tecnico = ?", [id_tecnico])
-        con.execute(
-            """
-            INSERT INTO resenha_fc_tecnicos (id_tecnico, nome_exibicao, atualizado_em)
-            VALUES (?, ?, ?)
-            """,
-            [id_tecnico, nome, agora],
-        )
-        edicoes = listar_edicoes_tecnicos_db()
-        sincronizar_bootstrap_tecnicos_local(edicoes)
+        if int(temporada) == 2026:
+            con.execute("DELETE FROM resenha_fc_tecnicos WHERE id_tecnico = ?", [id_tecnico])
+            con.execute(
+                """
+                INSERT INTO resenha_fc_tecnicos (id_tecnico, nome_exibicao, atualizado_em)
+                VALUES (?, ?, ?)
+                """,
+                [id_tecnico, nome, agora],
+            )
+            edicoes = listar_edicoes_tecnicos_db(2026)
+            sincronizar_bootstrap_tecnicos_local(edicoes)
+        else:
+            id_reg = f"{int(temporada)}_{id_tecnico}"
+            con.execute(
+                "DELETE FROM resenha_fc_tecnicos_temporada WHERE id_registro = ?", [id_reg]
+            )
+            con.execute(
+                """
+                INSERT INTO resenha_fc_tecnicos_temporada (
+                    id_registro, temporada, id_tecnico, nome_exibicao, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [id_reg, int(temporada), id_tecnico, nome, agora],
+            )
+            edicoes = listar_edicoes_tecnicos_db(temporada)
 
     return {
         "ok": True,
+        "temporada": temporada,
         "edicao": edicoes[id_tecnico],
     }
 
@@ -855,6 +934,7 @@ def salvar_edicao_tecnico(
 @app.delete("/api/tecnicos/{id_tecnico}")
 def remover_edicao_tecnico(
     id_tecnico: int,
+    temporada: int = Query(default=2026, ge=2020, le=2100),
     x_user_email: str | None = Header(default=None, alias="X-User-Email"),
 ) -> dict[str, Any]:
     if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
@@ -864,17 +944,25 @@ def remover_edicao_tecnico(
         )
     with _LOCK:
         con = get_con()
-        con.execute("DELETE FROM resenha_fc_tecnicos WHERE id_tecnico = ?", [id_tecnico])
-        edicoes = listar_edicoes_tecnicos_db()
-        sincronizar_bootstrap_tecnicos_local(edicoes)
-    return {"ok": True, "idTecnico": id_tecnico}
+        if int(temporada) == 2026:
+            con.execute("DELETE FROM resenha_fc_tecnicos WHERE id_tecnico = ?", [id_tecnico])
+            edicoes = listar_edicoes_tecnicos_db(2026)
+            sincronizar_bootstrap_tecnicos_local(edicoes)
+        else:
+            id_reg = f"{int(temporada)}_{id_tecnico}"
+            con.execute(
+                "DELETE FROM resenha_fc_tecnicos_temporada WHERE id_registro = ?", [id_reg]
+            )
+    return {"ok": True, "temporada": temporada, "idTecnico": id_tecnico}
 
 
 @app.get("/api/jogadores/edicoes")
-def get_edicoes() -> dict[str, Any]:
+def get_edicoes(
+    temporada: int = Query(default=2026, ge=2020, le=2100),
+) -> dict[str, Any]:
     with _LOCK:
-        edicoes = listar_edicoes_db()
-    return {"edicoes": list(edicoes.values())}
+        edicoes = listar_edicoes_db(temporada)
+    return {"temporada": temporada, "edicoes": list(edicoes.values())}
 
 
 def listar_disponibilidade_db(rodada: int, temporada: int = 2026) -> list[dict[str, Any]]:
@@ -1036,6 +1124,7 @@ def atualizar_disponibilidade(
 @app.put("/api/jogadores/lote/posicao")
 def salvar_posicao_em_massa(
     body: EdicaoPosicaoLoteBody,
+    temporada: int = Query(default=2026, ge=2020, le=2100),
     x_user_email: str | None = Header(default=None, alias="X-User-Email"),
 ) -> dict[str, Any]:
     if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
@@ -1068,19 +1157,41 @@ def salvar_posicao_em_massa(
         con = get_con()
         ids = [jid for jid, _ in itens_limpos]
         placeholders = ", ".join(["?"] * len(ids))
-        con.execute(f"DELETE FROM resenha_fc_jogadores WHERE id_jogador IN ({placeholders})", ids)
-        con.executemany(
-            """
-            INSERT INTO resenha_fc_jogadores (id_jogador, nome_exibicao, posicao_exibicao, atualizado_em)
-            VALUES (?, ?, ?, ?)
-            """,
-            [(jid, nome, pos, agora) for jid, nome in itens_limpos],
-        )
-        edicoes = listar_edicoes_db()
-        sincronizar_bootstrap_local(edicoes)
+        if int(temporada) == 2026:
+            con.execute(
+                f"DELETE FROM resenha_fc_jogadores WHERE id_jogador IN ({placeholders})", ids
+            )
+            con.executemany(
+                """
+                INSERT INTO resenha_fc_jogadores (id_jogador, nome_exibicao, posicao_exibicao, atualizado_em)
+                VALUES (?, ?, ?, ?)
+                """,
+                [(jid, nome, pos, agora) for jid, nome in itens_limpos],
+            )
+            edicoes = listar_edicoes_db(2026)
+            sincronizar_bootstrap_local(edicoes)
+        else:
+            con.execute(
+                f"DELETE FROM resenha_fc_jogadores_temporada WHERE temporada = ? AND id_jogador IN ({placeholders})",
+                [int(temporada), *ids],
+            )
+            con.executemany(
+                """
+                INSERT INTO resenha_fc_jogadores_temporada (
+                    id_registro, temporada, id_jogador, nome_exibicao, posicao_exibicao, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (f"{int(temporada)}_{jid}", int(temporada), jid, nome, pos, agora)
+                    for jid, nome in itens_limpos
+                ],
+            )
+            edicoes = listar_edicoes_db(temporada)
 
     return {
         "ok": True,
+        "temporada": temporada,
         "atualizados": len(itens_limpos),
         "edicoes": [edicoes[jid] for jid, _ in itens_limpos if jid in edicoes],
     }
@@ -1090,6 +1201,7 @@ def salvar_posicao_em_massa(
 def salvar_edicao(
     id_jogador: int,
     body: EdicaoJogadorBody,
+    temporada: int = Query(default=2026, ge=2020, le=2100),
     x_user_email: str | None = Header(default=None, alias="X-User-Email"),
 ) -> dict[str, Any]:
     if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
@@ -1110,19 +1222,36 @@ def salvar_edicao(
     agora = datetime.now(timezone.utc).replace(tzinfo=None)
     with _LOCK:
         con = get_con()
-        con.execute("DELETE FROM resenha_fc_jogadores WHERE id_jogador = ?", [id_jogador])
-        con.execute(
-            """
-            INSERT INTO resenha_fc_jogadores (id_jogador, nome_exibicao, posicao_exibicao, atualizado_em)
-            VALUES (?, ?, ?, ?)
-            """,
-            [id_jogador, nome, pos, agora],
-        )
-        edicoes = listar_edicoes_db()
-        sincronizar_bootstrap_local(edicoes)
+        if int(temporada) == 2026:
+            con.execute("DELETE FROM resenha_fc_jogadores WHERE id_jogador = ?", [id_jogador])
+            con.execute(
+                """
+                INSERT INTO resenha_fc_jogadores (id_jogador, nome_exibicao, posicao_exibicao, atualizado_em)
+                VALUES (?, ?, ?, ?)
+                """,
+                [id_jogador, nome, pos, agora],
+            )
+            edicoes = listar_edicoes_db(2026)
+            sincronizar_bootstrap_local(edicoes)
+        else:
+            id_reg = f"{int(temporada)}_{id_jogador}"
+            con.execute(
+                "DELETE FROM resenha_fc_jogadores_temporada WHERE id_registro = ?", [id_reg]
+            )
+            con.execute(
+                """
+                INSERT INTO resenha_fc_jogadores_temporada (
+                    id_registro, temporada, id_jogador, nome_exibicao, posicao_exibicao, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [id_reg, int(temporada), id_jogador, nome, pos, agora],
+            )
+            edicoes = listar_edicoes_db(temporada)
 
     return {
         "ok": True,
+        "temporada": temporada,
         "edicao": edicoes[id_jogador],
     }
 
@@ -1130,6 +1259,7 @@ def salvar_edicao(
 @app.delete("/api/jogadores/{id_jogador}")
 def remover_edicao(
     id_jogador: int,
+    temporada: int = Query(default=2026, ge=2020, le=2100),
     x_user_email: str | None = Header(default=None, alias="X-User-Email"),
 ) -> dict[str, Any]:
     if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
@@ -1139,10 +1269,16 @@ def remover_edicao(
         )
     with _LOCK:
         con = get_con()
-        con.execute("DELETE FROM resenha_fc_jogadores WHERE id_jogador = ?", [id_jogador])
-        edicoes = listar_edicoes_db()
-        sincronizar_bootstrap_local(edicoes)
-    return {"ok": True, "idJogador": id_jogador}
+        if int(temporada) == 2026:
+            con.execute("DELETE FROM resenha_fc_jogadores WHERE id_jogador = ?", [id_jogador])
+            edicoes = listar_edicoes_db(2026)
+            sincronizar_bootstrap_local(edicoes)
+        else:
+            id_reg = f"{int(temporada)}_{id_jogador}"
+            con.execute(
+                "DELETE FROM resenha_fc_jogadores_temporada WHERE id_registro = ?", [id_reg]
+            )
+    return {"ok": True, "temporada": temporada, "idJogador": id_jogador}
 
 
 @app.get("/api/escalacoes")
@@ -3974,6 +4110,248 @@ def atualizar_calendario_jogo(
         "idJogo": int(id_jogo),
         "rodada": int(body.rodada),
         "valido": bool(body.valido),
+        "jogosDesmarcados": desmarcados,
+    }
+
+
+# ==================== CONTROLE DE FECHAMENTO / ABERTURA DO MERCADO ====================
+
+
+class SalvarMercadoConfigBody(BaseModel):
+    temporada: int = Field(default=2027, ge=2020, le=2035)
+    rodada: int = Field(..., ge=1, le=38)
+    fechamentoEm: str | None = Field(default=None, max_length=40)
+    fechadoManual: bool = Field(default=False)
+
+
+class AcaoMercadoConfigBody(BaseModel):
+    temporada: int = Field(default=2027, ge=2020, le=2035)
+    rodada: int = Field(..., ge=1, le=38)
+
+
+def _carregar_mercado_config_db(
+    con: duckdb.DuckDBPyConnection, temporada: int, rodada: int
+) -> dict[str, Any]:
+    id_reg = f"{int(temporada)}_r{int(rodada):02d}"
+    row = con.execute(
+        """
+        SELECT fechamento_em, fechado_manual, aberto_em, CAST(atualizado_em AS VARCHAR)
+        FROM resenha_fc_mercado_config
+        WHERE id_registro = ?
+        """,
+        [id_reg],
+    ).fetchone()
+    if not row:
+        return {
+            "temporada": int(temporada),
+            "rodada": int(rodada),
+            "fechamentoEm": None,
+            "fechadoManual": False,
+            "abertoEm": None,
+            "atualizadoEm": None,
+        }
+    return {
+        "temporada": int(temporada),
+        "rodada": int(rodada),
+        "fechamentoEm": str(row[0]) if row[0] else None,
+        "fechadoManual": bool(row[1]),
+        "abertoEm": str(row[2]) if row[2] else None,
+        "atualizadoEm": str(row[3]) if row[3] else None,
+    }
+
+
+@app.get("/api/mercado/config")
+def get_mercado_config(
+    temporada: int = Query(default=2027, ge=2020, le=2035),
+    rodada: int = Query(default=1, ge=1, le=38),
+) -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        cfg = _carregar_mercado_config_db(con, temporada, rodada)
+    return {"ok": True, "config": cfg}
+
+
+@app.put("/api/mercado/config")
+def salvar_mercado_config(
+    body: SalvarMercadoConfigBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode configurar o fechamento do mercado.",
+        )
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    id_reg = f"{int(body.temporada)}_r{int(body.rodada):02d}"
+    fechamento = (body.fechamentoEm or "").strip() or None
+
+    with _LOCK:
+        con = get_con()
+        con.execute("DELETE FROM resenha_fc_mercado_config WHERE id_registro = ?", [id_reg])
+        con.execute(
+            """
+            INSERT INTO resenha_fc_mercado_config (
+                id_registro, temporada, rodada, fechamento_em, fechado_manual, aberto_em, atualizado_em
+            )
+            VALUES (?, ?, ?, ?, ?, NULL, ?)
+            """,
+            [id_reg, int(body.temporada), int(body.rodada), fechamento, bool(body.fechadoManual), agora],
+        )
+        cfg = _carregar_mercado_config_db(con, body.temporada, body.rodada)
+
+    return {"ok": True, "config": cfg}
+
+
+@app.post("/api/mercado/config/abrir")
+def abrir_mercado_config(
+    body: AcaoMercadoConfigBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode abrir o mercado.",
+        )
+    agora_utc = datetime.now(timezone.utc)
+    agora = agora_utc.replace(tzinfo=None)
+    aberto_iso = agora_utc.isoformat()
+    id_reg = f"{int(body.temporada)}_r{int(body.rodada):02d}"
+
+    with _LOCK:
+        con = get_con()
+        con.execute("DELETE FROM resenha_fc_mercado_config WHERE id_registro = ?", [id_reg])
+        con.execute(
+            """
+            INSERT INTO resenha_fc_mercado_config (
+                id_registro, temporada, rodada, fechamento_em, fechado_manual, aberto_em, atualizado_em
+            )
+            VALUES (?, ?, ?, NULL, FALSE, ?, ?)
+            """,
+            [id_reg, int(body.temporada), int(body.rodada), aberto_iso, agora],
+        )
+        cfg = _carregar_mercado_config_db(con, body.temporada, body.rodada)
+
+    return {"ok": True, "config": cfg}
+
+
+# ==================== EDIÇÕES COMPLETAS DO CALENDÁRIO (DATA, HORA, ADIADO, CLUBES) ====================
+
+
+class SalvarCalendarioEdicaoBody(BaseModel):
+    temporada: int = Field(default=2027, ge=2020, le=2035)
+    rodada: int = Field(..., ge=1, le=38)
+    data: str = Field(default="", max_length=20)
+    hora: str | None = Field(default=None, max_length=10)
+    adiado: bool = Field(default=False)
+    idMandante: int | None = Field(default=None, ge=1)
+    idVisitante: int | None = Field(default=None, ge=1)
+    valido: bool = Field(default=True)
+
+
+def _listar_calendario_edicoes_db(
+    con: duckdb.DuckDBPyConnection, temporada: int
+) -> list[dict[str, Any]]:
+    rows = con.execute(
+        """
+        SELECT
+            id_jogo, rodada, data_jogo, hora_jogo, adiado,
+            id_mandante, id_visitante, valido, CAST(atualizado_em AS VARCHAR)
+        FROM resenha_fc_calendario_edicoes
+        WHERE temporada = ?
+        ORDER BY rodada ASC, id_jogo ASC
+        """,
+        [int(temporada)],
+    ).fetchall()
+    return [
+        {
+            "idJogo": int(r[0]),
+            "rodada": int(r[1]),
+            "data": str(r[2]) if r[2] else "",
+            "hora": str(r[3]) if r[3] else None,
+            "adiado": bool(r[4]),
+            "idMandante": int(r[5]) if r[5] is not None else None,
+            "idVisitante": int(r[6]) if r[6] is not None else None,
+            "valido": bool(r[7]),
+            "atualizadoEm": str(r[8]) if r[8] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/api/calendario/edicoes")
+def listar_calendario_edicoes(
+    temporada: int = Query(default=2027, ge=2020, le=2035),
+) -> dict[str, Any]:
+    with _LOCK:
+        con = get_con()
+        edicoes = _listar_calendario_edicoes_db(con, temporada)
+    return {"ok": True, "temporada": int(temporada), "edicoes": edicoes}
+
+
+@app.put("/api/calendario/edicoes/{id_jogo}")
+def salvar_calendario_edicao(
+    id_jogo: int,
+    body: SalvarCalendarioEdicaoBody,
+    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
+) -> dict[str, Any]:
+    if (x_user_email or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(
+            status_code=403,
+            detail="Apenas o administrador autorizado pode editar o calendário.",
+        )
+    agora = datetime.now(timezone.utc).replace(tzinfo=None)
+    id_reg = f"{int(body.temporada)}_j{int(id_jogo)}"
+    data_limpa = "" if body.adiado else (body.data or "").strip()
+    hora_limpa = "" if body.adiado else (body.hora or "").strip()
+
+    with _LOCK:
+        con = get_con()
+        con.execute("DELETE FROM resenha_fc_calendario_edicoes WHERE id_registro = ?", [id_reg])
+        con.execute(
+            """
+            INSERT INTO resenha_fc_calendario_edicoes (
+                id_registro, temporada, id_jogo, rodada, data_jogo, hora_jogo,
+                adiado, id_mandante, id_visitante, valido, atualizado_em
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                id_reg,
+                int(body.temporada),
+                int(id_jogo),
+                int(body.rodada),
+                data_limpa,
+                hora_limpa,
+                bool(body.adiado),
+                int(body.idMandante) if body.idMandante is not None else None,
+                int(body.idVisitante) if body.idVisitante is not None else None,
+                bool(body.valido),
+                agora,
+            ],
+        )
+
+        # Mantém resenha_fc_calendario_jogos sincronizada quanto à validade na rodada
+        id_cal_val = f"{int(body.temporada)}_r{int(body.rodada):02d}_j{int(id_jogo)}"
+        con.execute("DELETE FROM resenha_fc_calendario_jogos WHERE id_registro = ?", [id_cal_val])
+        if not body.valido:
+            con.execute(
+                """
+                INSERT INTO resenha_fc_calendario_jogos (
+                    id_registro, temporada, rodada, id_jogo, valido, atualizado_em
+                )
+                VALUES (?, ?, ?, ?, FALSE, ?)
+                """,
+                [id_cal_val, int(body.temporada), int(body.rodada), int(id_jogo), agora],
+            )
+
+        edicoes = _listar_calendario_edicoes_db(con, body.temporada)
+        desmarcados = _listar_jogos_desmarcados_db(con, body.temporada)
+
+    return {
+        "ok": True,
+        "temporada": int(body.temporada),
+        "idJogo": int(id_jogo),
+        "edicoes": edicoes,
         "jogosDesmarcados": desmarcados,
     }
 

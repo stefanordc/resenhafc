@@ -10,12 +10,14 @@ import {
   History,
   Home,
   Loader2,
+  Lock,
   PencilLine,
   RefreshCw,
   Shield,
   ShoppingBag,
   Trophy,
   Users,
+  X,
 } from 'lucide-react';
 import { APP_CONFIG, formatCurrency } from './config/appConfig';
 import {
@@ -59,11 +61,15 @@ import { BrandMark } from './components/BrandMark';
 import type { FiltroPosicaoMercado } from './components/MarketPanel';
 import type { EdicaoJogador, EdicaoTecnico } from './components/EditorJogadoresTab';
 import {
+  aplicarEdicoesNaAgenda,
   aplicarTransferenciasMercado,
   calcularClubesRemovidosDaRodada,
+  mercadoEstaFechadoPorConfig,
+  type CalendarioEdicaoJogo,
   type CartaoSumulaRegistro,
   type GolSumulaRegistro,
   type JogoDesmarcadoCalendario,
+  type MercadoConfigRodada,
   type RegistroIndisponibilidade,
   type StatusDisponibilidade,
   type SumulaJogoRegistro,
@@ -222,6 +228,16 @@ export function App() {
   const [carregando, setCarregando] = useState(true);
 
   const rotaInicial = useMemo(() => parsearRota(obterPathnameAtual()), []);
+  // Seletor global de temporada (2026 vs 2027) — 100% isolado
+  const [temporadaAtiva, setTemporadaAtiva] = useState<2026 | 2027>(() => {
+    try {
+      return localStorage.getItem('resenha_fc_temporada_ativa') === '2027' ? 2027 : 2026;
+    } catch {
+      return 2026;
+    }
+  });
+  const [modalEscolherTemporadaEditor, setModalEscolherTemporadaEditor] = useState(false);
+
   const [estado, setEstado] = useState<EstadoJogo | null>(null);
   const [aba, setAba] = useState<AbaId>(() => rotaInicial.aba);
   const [rodadaResultadoAberta, setRodadaResultadoAberta] = useState<number | null>(
@@ -246,7 +262,7 @@ export function App() {
   const estadoRef = useRef<EstadoJogo | null>(null);
   estadoRef.current = estado;
 
-  // Edições de jogadores, técnicos, transferências do mercado, súmulas e calendário
+  // Edições de jogadores, técnicos, transferências do mercado, súmulas, calendário e fechamento do mercado
   const [edicoesJogadores, setEdicoesJogadores] = useState<Record<number, EdicaoJogador>>({});
   const [edicoesTecnicos, setEdicoesTecnicos] = useState<Record<number, EdicaoTecnico>>({});
   const [transferenciasMercado, setTransferenciasMercado] = useState<
@@ -254,6 +270,9 @@ export function App() {
   >([]);
   const [sumulasSalvas, setSumulasSalvas] = useState<SumulaJogoRegistro[]>([]);
   const [jogosDesmarcados, setJogosDesmarcados] = useState<JogoDesmarcadoCalendario[]>([]);
+  const [calendarioEdicoes, setCalendarioEdicoes] = useState<CalendarioEdicaoJogo[]>([]);
+  const [mercadoConfig, setMercadoConfig] = useState<MercadoConfigRodada | null>(null);
+  const [agoraMs, setAgoraMs] = useState<number>(() => Date.now());
   const [apiAdminConectada, setApiAdminConectada] = useState(false);
   const [usuariosReaisPorRodada, setUsuariosReaisPorRodada] = useState<Record<number, number[]>>({});
 
@@ -380,6 +399,7 @@ export function App() {
         incluirTodoHistorico?: boolean;
         rodadasEspecificas?: number[];
         notificarErro?: boolean;
+        temporada?: number;
       }
     ) => {
       if (timerAutoSaveRef.current !== null) {
@@ -391,6 +411,7 @@ export function App() {
         const res = await salvarProgressoBanco(uid, est, boot, {
           incluirTodoHistorico: opcoes?.incluirTodoHistorico,
           rodadasEspecificas: opcoes?.rodadasEspecificas,
+          temporada: opcoes?.temporada ?? temporadaAtiva,
         });
         if (res.ok) {
           setApiAdminConectada(true);
@@ -412,8 +433,36 @@ export function App() {
         return false;
       }
     },
-    [calcularAssinaturaEscalacao, mostrarToast]
+    [calcularAssinaturaEscalacao, mostrarToast, temporadaAtiva]
   );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('resenha_fc_temporada_ativa', String(temporadaAtiva));
+    } catch {
+      // Silencioso
+    }
+  }, [temporadaAtiva]);
+
+  // Relógio ao vivo para fechamento automático do mercado no instante programado
+  useEffect(() => {
+    const passo = mercadoConfig?.fechamentoEm ? 1000 : 15000;
+    const id = window.setInterval(() => setAgoraMs(Date.now()), passo);
+    return () => window.clearInterval(id);
+  }, [mercadoConfig?.fechamentoEm]);
+
+  const mercadoFechado = useMemo(
+    () => mercadoEstaFechadoPorConfig(mercadoConfig, agoraMs),
+    [mercadoConfig, agoraMs]
+  );
+
+  const fechamentoMercadoTexto = useMemo(() => {
+    const raw = mercadoConfig?.fechamentoEm;
+    if (!raw) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(raw.trim());
+    if (!m) return null;
+    return `${m[3]}/${m[2]}/${m[1]} às ${m[4]} (Brasília)`;
+  }, [mercadoConfig?.fechamentoEm]);
 
   useEffect(() => {
     document.title = APP_CONFIG.name;
@@ -426,11 +475,14 @@ export function App() {
   }, [toast]);
 
   const carregarDisponibilidadeRodada = useCallback(
-    async (rodada: number): Promise<Record<number, RegistroIndisponibilidade> | null> => {
+    async (
+      rodada: number,
+      tempAlvo: number = temporadaAtiva
+    ): Promise<Record<number, RegistroIndisponibilidade> | null> => {
       const rodLimpa = Math.max(1, Math.min(APP_CONFIG.season.totalRounds, rodada));
       try {
         const resp = await fetch(
-          `/api/jogadores/disponibilidade?rodada=${rodLimpa}&temporada=${APP_CONFIG.season.year}`
+          `/api/jogadores/disponibilidade?rodada=${rodLimpa}&temporada=${tempAlvo}`
         );
         if (!resp.ok) return null;
         const payload = (await resp.json()) as {
@@ -447,13 +499,54 @@ export function App() {
         return null;
       }
     },
-    []
+    [temporadaAtiva]
   );
 
-  // Carrega indisponíveis da rodada atual sempre que a rodada mudar
+  // Carrega indisponíveis da rodada atual sempre que a rodada ou temporada mudar
   const rodadaAtualAtiva = estado
     ? Math.min(estado.rodadaAtual, APP_CONFIG.season.totalRounds)
     : 1;
+
+  // Mantém a configuração de fechamento/abertura do mercado sincronizada em tempo real para todos os usuários
+  const carregarMercadoConfig = useCallback(
+    async (rodada: number, tempAlvo: number = temporadaAtiva) => {
+      try {
+        const resp = await fetch(
+          `/api/mercado/config?temporada=${tempAlvo}&rodada=${rodada}`
+        );
+        if (!resp.ok) return;
+        const payload = (await resp.json()) as { config?: MercadoConfigRodada };
+        if (payload.config) {
+          setMercadoConfig(payload.config);
+        }
+      } catch {
+        // Silencioso
+      }
+    },
+    [temporadaAtiva]
+  );
+
+  useEffect(() => {
+    if (!usuarioLogado) return;
+    void carregarMercadoConfig(rodadaAtualAtiva, temporadaAtiva);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void carregarMercadoConfig(rodadaAtualAtiva, temporadaAtiva);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void carregarMercadoConfig(rodadaAtualAtiva, temporadaAtiva);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [usuarioLogado, rodadaAtualAtiva, temporadaAtiva, carregarMercadoConfig]);
 
   useEffect(() => {
     setRodadaDisponibilidadeEditor(rodadaAtualAtiva);
@@ -491,77 +584,100 @@ export function App() {
     };
   }, [rodadaDisponibilidadeEditor, rodadaAtualAtiva, indisponiveisRodadaAtual, carregarDisponibilidadeRodada]);
 
-  const carregarEdicoesApi = useCallback(async () => {
-    try {
-      const [resp, respTec, respTransf, respSum, respCal] = await Promise.all([
-        fetch('/api/jogadores/edicoes'),
-        fetch('/api/tecnicos/edicoes').catch(() => null),
-        fetch(`/api/mercado/transferencias?temporada=${APP_CONFIG.season.year}`).catch(() => null),
-        fetch(`/api/sumulas?temporada=${APP_CONFIG.season.year}`).catch(() => null),
-        fetch(`/api/calendario/jogos?temporada=${APP_CONFIG.season.year}`).catch(() => null),
-      ]);
-      if (!resp.ok) {
+  const carregarEdicoesApi = useCallback(
+    async (tempAlvo: number = temporadaAtiva) => {
+      try {
+        const [resp, respTec, respTransf, respSum, respCal, respCalEd] = await Promise.all([
+          fetch(`/api/jogadores/edicoes?temporada=${tempAlvo}`),
+          fetch(`/api/tecnicos/edicoes?temporada=${tempAlvo}`).catch(() => null),
+          fetch(`/api/mercado/transferencias?temporada=${tempAlvo}`).catch(() => null),
+          fetch(`/api/sumulas?temporada=${tempAlvo}`).catch(() => null),
+          fetch(`/api/calendario/jogos?temporada=${tempAlvo}`).catch(() => null),
+          fetch(`/api/calendario/edicoes?temporada=${tempAlvo}`).catch(() => null),
+        ]);
+        if (!resp.ok) {
+          setApiAdminConectada(false);
+          return null;
+        }
+        const payload = (await resp.json()) as { edicoes?: EdicaoJogador[] };
+        const mapa: Record<number, EdicaoJogador> = {};
+        for (const ed of payload.edicoes ?? []) {
+          if (ed.idJogador && ed.nomeExibicao && ed.posicaoExibicao) {
+            mapa[ed.idJogador] = ed;
+          }
+        }
+        const mapaTec: Record<number, EdicaoTecnico> = {};
+        if (respTec && respTec.ok) {
+          const payloadTec = (await respTec.json()) as { edicoes?: EdicaoTecnico[] };
+          for (const edT of payloadTec.edicoes ?? []) {
+            if (edT.idTecnico && edT.nomeExibicao) {
+              mapaTec[edT.idTecnico] = edT;
+            }
+          }
+        }
+        if (respTransf && respTransf.ok) {
+          const payloadTr = (await respTransf.json()) as {
+            transferencias?: TransferenciaMercadoRegistro[];
+          };
+          setTransferenciasMercado(payloadTr.transferencias ?? []);
+        }
+        if (respSum && respSum.ok) {
+          const payloadSum = (await respSum.json()) as {
+            sumulas?: SumulaJogoRegistro[];
+          };
+          setSumulasSalvas(payloadSum.sumulas ?? []);
+        }
+        if (respCal && respCal.ok) {
+          const payloadCal = (await respCal.json()) as {
+            jogosDesmarcados?: JogoDesmarcadoCalendario[];
+          };
+          setJogosDesmarcados(payloadCal.jogosDesmarcados ?? []);
+        }
+        if (respCalEd && respCalEd.ok) {
+          const payloadCalEd = (await respCalEd.json()) as {
+            edicoes?: CalendarioEdicaoJogo[];
+          };
+          setCalendarioEdicoes(payloadCalEd.edicoes ?? []);
+        }
+        setEdicoesJogadores(mapa);
+        setEdicoesTecnicos(mapaTec);
+        setApiAdminConectada(true);
+        setBootstrap((prev) => (prev ? aplicarEdicoesNoBootstrap(prev, mapa, mapaTec) : prev));
+        return mapa;
+      } catch {
         setApiAdminConectada(false);
         return null;
       }
-      const payload = (await resp.json()) as { edicoes?: EdicaoJogador[] };
-      const mapa: Record<number, EdicaoJogador> = {};
-      for (const ed of payload.edicoes ?? []) {
-        if (ed.idJogador && ed.nomeExibicao && ed.posicaoExibicao) {
-          mapa[ed.idJogador] = ed;
-        }
-      }
-      const mapaTec: Record<number, EdicaoTecnico> = {};
-      if (respTec && respTec.ok) {
-        const payloadTec = (await respTec.json()) as { edicoes?: EdicaoTecnico[] };
-        for (const edT of payloadTec.edicoes ?? []) {
-          if (edT.idTecnico && edT.nomeExibicao) {
-            mapaTec[edT.idTecnico] = edT;
-          }
-        }
-      }
-      if (respTransf && respTransf.ok) {
-        const payloadTr = (await respTransf.json()) as {
-          transferencias?: TransferenciaMercadoRegistro[];
-        };
-        setTransferenciasMercado(payloadTr.transferencias ?? []);
-      }
-      if (respSum && respSum.ok) {
-        const payloadSum = (await respSum.json()) as {
-          sumulas?: SumulaJogoRegistro[];
-        };
-        setSumulasSalvas(payloadSum.sumulas ?? []);
-      }
-      if (respCal && respCal.ok) {
-        const payloadCal = (await respCal.json()) as {
-          jogosDesmarcados?: JogoDesmarcadoCalendario[];
-        };
-        setJogosDesmarcados(payloadCal.jogosDesmarcados ?? []);
-      }
-      setEdicoesJogadores(mapa);
-      setEdicoesTecnicos(mapaTec);
-      setApiAdminConectada(true);
-      setBootstrap((prev) => (prev ? aplicarEdicoesNoBootstrap(prev, mapa, mapaTec) : prev));
-      return mapa;
-    } catch {
-      setApiAdminConectada(false);
-      return null;
-    }
-  }, []);
+    },
+    [temporadaAtiva]
+  );
 
   const carregarBootstrap = useCallback(async () => {
+    const tempAtual = temporadaAtiva;
     setCarregando(true);
     setErroCarga(null);
     prontoParaAutoSalvarRef.current = false;
+    // Limpa caches da temporada anterior para isolamento total entre 2026 e 2027
+    setEdicoesJogadores({});
+    setEdicoesTecnicos({});
+    setTransferenciasMercado([]);
+    setSumulasSalvas([]);
+    setJogosDesmarcados([]);
+    setCalendarioEdicoes([]);
+    setMercadoConfig(null);
+    setIndisponiveisRodadaAtual({});
+    setIndisponiveisEditor({});
     try {
-      const resp = await fetch('/data/bootstrap.json');
+      const arquivoBoot =
+        tempAtual === 2027 ? '/data/bootstrap-2027.json' : '/data/bootstrap.json';
+      const resp = await fetch(arquivoBoot);
       if (!resp.ok) {
-        throw new Error(`Falha ao carregar dados iniciais (HTTP ${resp.status}).`);
+        throw new Error(`Falha ao carregar dados iniciais de ${tempAtual} (HTTP ${resp.status}).`);
       }
       const dataBase = (await resp.json()) as BootstrapDados;
       const sessaoAtual = carregarSessaoLocal();
       const uidAtual = sessaoAtual?.usuarioId ?? carregarUsuarioId();
-      const salvoLocal = carregarEstadoLocal(dataBase, uidAtual);
+      const salvoLocal = carregarEstadoLocal(dataBase, uidAtual, tempAtual);
       setUsuarioId(uidAtual);
 
       // Libera a interface IMEDIATAMENTE com os dados em cache/CDN sem bloquear na rede
@@ -575,7 +691,6 @@ export function App() {
       void (async () => {
         try {
           if (!sessaoAtual) {
-            // Apenas aquece o servidor silenciosamente enquanto o usuário digita login/senha
             const respWarm = await fetch('/api/health').catch(() => null);
             if (respWarm?.ok) {
               setApiAdminConectada(true);
@@ -583,16 +698,20 @@ export function App() {
             return;
           }
 
-          const [respEd, respTec, respTransf, respSum, respCal, progressoDb] = await Promise.all([
-            fetch('/api/jogadores/edicoes').catch(() => null),
-            fetch('/api/tecnicos/edicoes').catch(() => null),
-            fetch(`/api/mercado/transferencias?temporada=${APP_CONFIG.season.year}`).catch(
-              () => null
-            ),
-            fetch(`/api/sumulas?temporada=${APP_CONFIG.season.year}`).catch(() => null),
-            fetch(`/api/calendario/jogos?temporada=${APP_CONFIG.season.year}`).catch(() => null),
-            buscarProgressoBanco(uidAtual).catch(() => null),
-          ]);
+          const rodLocalAtiva = Math.min(salvoLocal.rodadaAtual, APP_CONFIG.season.totalRounds);
+          const [respEd, respTec, respTransf, respSum, respCal, respCalEd, respMercCfg, progressoDb] =
+            await Promise.all([
+              fetch(`/api/jogadores/edicoes?temporada=${tempAtual}`).catch(() => null),
+              fetch(`/api/tecnicos/edicoes?temporada=${tempAtual}`).catch(() => null),
+              fetch(`/api/mercado/transferencias?temporada=${tempAtual}`).catch(() => null),
+              fetch(`/api/sumulas?temporada=${tempAtual}`).catch(() => null),
+              fetch(`/api/calendario/jogos?temporada=${tempAtual}`).catch(() => null),
+              fetch(`/api/calendario/edicoes?temporada=${tempAtual}`).catch(() => null),
+              fetch(
+                `/api/mercado/config?temporada=${tempAtual}&rodada=${rodLocalAtiva}`
+              ).catch(() => null),
+              buscarProgressoBanco(uidAtual, tempAtual).catch(() => null),
+            ]);
 
           let apiAtiva = false;
           let dataAtualizado = dataBase;
@@ -618,6 +737,22 @@ export function App() {
               jogosDesmarcados?: JogoDesmarcadoCalendario[];
             };
             setJogosDesmarcados(payloadCal.jogosDesmarcados ?? []);
+            apiAtiva = true;
+          }
+
+          if (respCalEd && respCalEd.ok) {
+            const payloadCalEd = (await respCalEd.json()) as {
+              edicoes?: CalendarioEdicaoJogo[];
+            };
+            setCalendarioEdicoes(payloadCalEd.edicoes ?? []);
+            apiAtiva = true;
+          }
+
+          if (respMercCfg && respMercCfg.ok) {
+            const payloadCfg = (await respMercCfg.json()) as { config?: MercadoConfigRodada };
+            if (payloadCfg.config) {
+              setMercadoConfig(payloadCfg.config);
+            }
             apiAtiva = true;
           }
 
@@ -683,9 +818,11 @@ export function App() {
               }
             }
 
-            // Garante obrigatoriamente que o usuário esteja na mesma rodada da conta principal
+            // Garante obrigatoriamente que o usuário esteja na mesma rodada da conta principal (em 2026)
             const rodRef =
-              typeof progressoDb.rodadaReferencia === 'number' && progressoDb.rodadaReferencia >= 1
+              tempAtual === 2026 &&
+              typeof progressoDb.rodadaReferencia === 'number' &&
+              progressoDb.rodadaReferencia >= 1
                 ? progressoDb.rodadaReferencia
                 : 1;
             if (rodRef > estadoFinal.rodadaAtual) {
@@ -741,6 +878,7 @@ export function App() {
             if (precisaSubirLocal) {
               void persistirNoBanco(estadoFinal, dataAtualizado, uidAtual, {
                 incluirTodoHistorico: true,
+                temporada: tempAtual,
               });
             }
           } else {
@@ -760,7 +898,7 @@ export function App() {
       );
       setCarregando(false);
     }
-  }, [calcularAssinaturaEscalacao, persistirNoBanco]);
+  }, [temporadaAtiva, calcularAssinaturaEscalacao, persistirNoBanco]);
 
   useEffect(() => {
     void carregarBootstrap();
@@ -786,12 +924,12 @@ export function App() {
     return () => globalThis.clearTimeout(t);
   }, [usuarioLogado]);
 
-  // Salva automaticamente no localStorage separado por usuário a cada mudança de estado
+  // Salva automaticamente no localStorage separado por usuário e temporada
   useEffect(() => {
     if (estado) {
-      salvarEstadoLocal(estado, usuarioId);
+      salvarEstadoLocal(estado, usuarioId, temporadaAtiva);
     }
-  }, [estado, usuarioId]);
+  }, [estado, usuarioId, temporadaAtiva]);
 
   // Auto-save silencioso no MotherDuck (debounced 1,2s) sempre que a escalação mudar
   useEffect(() => {
@@ -877,8 +1015,8 @@ export function App() {
       const estAtual = estadoRef.current;
       if (!estAtual || estAtual.rodadaAtual > APP_CONFIG.season.totalRounds) return;
 
-      const rodRef = await buscarRodadaReferenciaBanco();
-      if (cancelado || rodRef === null || rodRef <= estAtual.rodadaAtual) return;
+      const rodRef = await buscarRodadaReferenciaBanco(temporadaAtiva);
+      if (cancelado || temporadaAtiva !== 2026 || rodRef === null || rodRef <= estAtual.rodadaAtual) return;
 
       sincronizandoRodadaAoVivoRef.current = true;
       try {
@@ -1050,24 +1188,29 @@ export function App() {
     [bootstrap]
   );
 
+  // Agenda com edições salvas pelo admin (data, hora, adiado, mandante, visitante)
+  const agendaEditada = useMemo(
+    () => aplicarEdicoesNaAgenda(bootstrap?.agenda ?? [], calendarioEdicoes),
+    [bootstrap?.agenda, calendarioEdicoes]
+  );
+
   // Jogos retirados da rodada atual e clubes removidos da rodada no Calendário
   const { clubesRemovidosSet: clubesRemovidosRodadaSet } = useMemo(
     () =>
       calcularClubesRemovidosDaRodada({
-        agenda: bootstrap?.agenda ?? [],
+        agenda: agendaEditada,
         jogosDesmarcados,
         rodada: rodadaAtualAtiva,
       }),
-    [bootstrap?.agenda, jogosDesmarcados, rodadaAtualAtiva]
+    [agendaEditada, jogosDesmarcados, rodadaAtualAtiva]
   );
 
   // Agenda filtrada (sem os jogos desmarcados pelo admin no Calendário)
   const agendaValidaPorRodada = useMemo(() => {
-    if (!bootstrap) return [];
-    if (jogosDesmarcados.length === 0) return bootstrap.agenda;
+    if (jogosDesmarcados.length === 0) return agendaEditada;
     const desmKeys = new Set(jogosDesmarcados.map((j) => `${j.rodada}:${j.idJogo}`));
-    return bootstrap.agenda.filter((p) => !desmKeys.has(`${p.rodada}:${p.idJogo}`));
-  }, [bootstrap, jogosDesmarcados]);
+    return agendaEditada.filter((p) => !desmKeys.has(`${p.rodada}:${p.idJogo}`));
+  }, [agendaEditada, jogosDesmarcados]);
 
   // Clubes ativos no Mercado da rodada (exclui clubes de jogos desmarcados)
   const clubesAtivosRodada = useMemo(
@@ -1180,12 +1323,52 @@ export function App() {
     return { mediasReveladasJogadores: medJ, mediasReveladasTecnicos: medT };
   }, [estado]);
 
-  // Classificação atual calculada SOMENTE com rodadas já reveladas
+  // Classificação atual calculada com rodadas reveladas + súmulas com placar (para 2027) e critérios CBF
   const classificacaoAtual = useMemo(() => {
     if (!bootstrap || !estado) return [];
     const partidasReveladas = Object.values(estado.rodadasReveladas).flatMap((r) => r.partidas);
-    return calcularClassificacao(bootstrap.clubes, partidasReveladas);
-  }, [bootstrap, estado]);
+    const idsJaComputados = new Set(partidasReveladas.map((p) => p.idJogo));
+    const agendaMap = new Map(agendaEditada.map((a) => [a.idJogo, a]));
+    const partidasExtra: Array<{
+      idMandante: number;
+      idVisitante: number;
+      golsMandante: number;
+      golsVisitante: number;
+    }> = [];
+    const cartoesPorClube: Record<number, { vermelhos: number; amarelos: number }> = {};
+
+    for (const s of sumulasSalvas) {
+      for (const c of s.cartoes ?? []) {
+        const reg = cartoesPorClube[c.idClube] ?? { vermelhos: 0, amarelos: 0 };
+        if (c.tipo === 'vermelho') reg.vermelhos += 1;
+        else reg.amarelos += 1;
+        cartoesPorClube[c.idClube] = reg;
+      }
+      if (
+        !idsJaComputados.has(s.idJogo) &&
+        s.golsMandante !== null &&
+        s.golsMandante !== undefined &&
+        s.golsVisitante !== null &&
+        s.golsVisitante !== undefined
+      ) {
+        const ag = agendaMap.get(s.idJogo);
+        if (ag) {
+          partidasExtra.push({
+            idMandante: ag.idMandante,
+            idVisitante: ag.idVisitante,
+            golsMandante: s.golsMandante,
+            golsVisitante: s.golsVisitante,
+          });
+        }
+      }
+    }
+
+    return calcularClassificacao(
+      bootstrap.clubes,
+      [...partidasReveladas, ...partidasExtra],
+      cartoesPorClube
+    );
+  }, [bootstrap, estado, agendaEditada, sumulasSalvas]);
 
   // Próximo adversário de cada clube na rodada atual (sem spoiler e respeitando o Calendário)
   const proximosConfrontos = useMemo(() => {
@@ -1310,10 +1493,16 @@ export function App() {
     rodadaAtualAtiva,
   ]);
 
-  // Ações de escalação (permitidas a qualquer momento enquanto a rodada não for avançada)
+  // Ações de escalação (bloqueadas automaticamente quando o mercado está fechado)
+  const bloquearSeMercadoFechado = useCallback((): boolean => {
+    if (!mercadoFechado) return false;
+    mostrarToast('Mercado fechado! Não é possível alterar a escalação neste momento.', 'erro');
+    return true;
+  }, [mercadoFechado, mostrarToast]);
+
   const handleMudarFormacao = useCallback(
     (novaFormacao: FormacaoId) => {
-      if (!estado) return;
+      if (!estado || bloquearSeMercadoFechado()) return;
       const { novaEscalacao, reembolso } = ajustarEscalacaoAoMudarFormacao(
         estado.escalacaoAtual,
         novaFormacao,
@@ -1328,12 +1517,12 @@ export function App() {
         escalacaoAtual: novaEscalacao,
       });
     },
-    [estado, posicaoPorJogador]
+    [estado, posicaoPorJogador, bloquearSeMercadoFechado]
   );
 
   const handleEscalarJogador = useCallback(
     (idJogador: number, comoReserva: boolean) => {
-      if (!estado || !bootstrap) return;
+      if (!estado || !bootstrap || bloquearSeMercadoFechado()) return;
       const jog = jogadoresPorId.get(idJogador);
       if (!jog) return;
 
@@ -1485,7 +1674,7 @@ export function App() {
 
   const handleRemoverJogador = useCallback(
     (idJogador: number) => {
-      if (!estado) return;
+      if (!estado || bloquearSeMercadoFechado()) return;
       const esc = estado.escalacaoAtual;
       const jog = jogadoresPorId.get(idJogador);
       if (!jog) return;
@@ -1536,7 +1725,7 @@ export function App() {
 
   const handleRemoverReserva = useCallback(
     (pos: Posicao) => {
-      if (!estado) return;
+      if (!estado || bloquearSeMercadoFechado()) return;
       const novasReservas = { ...estado.escalacaoAtual.reservas };
       delete novasReservas[pos];
       setEstado({
@@ -1550,7 +1739,7 @@ export function App() {
 
   const handleEscalarTecnico = useCallback(
     (idTecnico: number) => {
-      if (!estado) return;
+      if (!estado || bloquearSeMercadoFechado()) return;
       const tec = tecnicosPorId.get(idTecnico);
       if (!tec) return;
       if (
@@ -1617,7 +1806,7 @@ export function App() {
   );
 
   const handleRemoverTecnico = useCallback(() => {
-    if (!estado || estado.escalacaoAtual.idTecnico === null) {
+    if (!estado || estado.escalacaoAtual.idTecnico === null || bloquearSeMercadoFechado()) {
       return;
     }
     const preco = estado.precosTecnicos[estado.escalacaoAtual.idTecnico] ?? 0;
@@ -1630,7 +1819,7 @@ export function App() {
   }, [estado]);
 
   const handleLimparTime = useCallback(() => {
-    if (!estado) return;
+    if (!estado || bloquearSeMercadoFechado()) return;
     setEstado({
       ...estado,
       confirmadaRodadaAtual: false,
@@ -1647,7 +1836,7 @@ export function App() {
 
   // Auto-escalação rápida: preserva quem o usuário já escalou e completa apenas as vagas vazias
   const handleAutoEscalar = useCallback(() => {
-    if (!estado || !bootstrap) return;
+    if (!estado || !bootstrap || bloquearSeMercadoFechado()) return;
     const escAtual = estado.escalacaoAtual;
     const formacao = escAtual.formacao;
     const vagas = FORMACOES[formacao].vagas;
@@ -1856,7 +2045,7 @@ export function App() {
   ]);
 
   const handleConfirmarEscalacao = useCallback(() => {
-    if (!estado || !bootstrap || !validacao.valida) return;
+    if (!estado || !bootstrap || !validacao.valida || bloquearSeMercadoFechado()) return;
     const proximo: EstadoJogo = { ...estado, confirmadaRodadaAtual: true };
     setEstado(proximo);
     mostrarToast(`Escalação da Rodada ${estado.rodadaAtual} confirmada!`);
@@ -2032,13 +2221,13 @@ export function App() {
     mostrarToast('Temporada reiniciada na Rodada 1!');
     void (async () => {
       try {
-        await apagarProgressoBanco(usuarioId);
-        await persistirNoBanco(novo, bootstrap, usuarioId);
+        await apagarProgressoBanco(usuarioId, temporadaAtiva);
+        await persistirNoBanco(novo, bootstrap, usuarioId, { temporada: temporadaAtiva });
       } catch {
         setStatusBanco('offline');
       }
     })();
-  }, [bootstrap, usuarioId, persistirNoBanco, mostrarToast]);
+  }, [bootstrap, usuarioId, temporadaAtiva, persistirNoBanco, mostrarToast]);
 
   const handleSalvarAgoraBanco = useCallback(async () => {
     if (!estado || !bootstrap) return;
@@ -2060,7 +2249,7 @@ export function App() {
       }
       setStatusBanco('conectando');
       try {
-        const progressoDb = await buscarProgressoBanco(uidAlvo);
+        const progressoDb = await buscarProgressoBanco(uidAlvo, temporadaAtiva);
         if (!progressoDb?.ok) {
           setApiAdminConectada(false);
           setStatusBanco('offline');
@@ -2079,9 +2268,11 @@ export function App() {
           estadoBase = criarEstadoInicial(bootstrap);
         }
 
-        // Sincroniza obrigatoriamente até a rodada atual da conta principal
+        // Sincroniza obrigatoriamente até a rodada atual da conta principal (em 2026)
         const rodRef =
-          typeof progressoDb.rodadaReferencia === 'number' && progressoDb.rodadaReferencia >= 1
+          temporadaAtiva === 2026 &&
+          typeof progressoDb.rodadaReferencia === 'number' &&
+          progressoDb.rodadaReferencia >= 1
             ? progressoDb.rodadaReferencia
             : 1;
         let sincronizouRef = false;
@@ -2196,7 +2387,7 @@ export function App() {
         return { ok: false, erro: 'Acesso restrito.' };
       }
       try {
-        const resp = await fetch(`/api/jogadores/${idJogador}`, {
+        const resp = await fetch(`/api/jogadores/${idJogador}?temporada=${temporadaAtiva}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -2215,7 +2406,7 @@ export function App() {
         setEdicoesJogadores(proximoMapa);
         setApiAdminConectada(true);
         setBootstrap((prev) => (prev ? aplicarEdicoesNoBootstrap(prev, proximoMapa) : prev));
-        mostrarToast(`${nomeExibicao} (${posicaoExibicao}) salvo com sucesso!`);
+        mostrarToast(`${nomeExibicao} (${posicaoExibicao}) salvo em ${temporadaAtiva}!`);
         return { ok: true };
       } catch {
         mostrarToast('Não foi possível salvar no momento. Tente novamente.', 'erro');
@@ -2223,7 +2414,7 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [edicoesJogadores, ehAdmin, usuarioLogado?.email, mostrarToast]
+    [edicoesJogadores, ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
   );
 
   const handleRestaurarEdicaoJogador = useCallback(
@@ -2233,7 +2424,7 @@ export function App() {
         return { ok: false, erro: 'Acesso restrito.' };
       }
       try {
-        const resp = await fetch(`/api/jogadores/${idJogador}`, {
+        const resp = await fetch(`/api/jogadores/${idJogador}?temporada=${temporadaAtiva}`, {
           method: 'DELETE',
           headers: {
             'X-User-Email': usuarioLogado?.email ?? '',
@@ -2272,7 +2463,7 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [edicoesJogadores, ehAdmin, usuarioLogado?.email, mostrarToast]
+    [edicoesJogadores, ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
   );
 
   const handleSalvarPosicaoEmMassa = useCallback(
@@ -2286,7 +2477,7 @@ export function App() {
       }
       if (itens.length === 0) return { ok: false, erro: 'Selecione ao menos um jogador.' };
       try {
-        const resp = await fetch('/api/jogadores/lote/posicao', {
+        const resp = await fetch(`/api/jogadores/lote/posicao?temporada=${temporadaAtiva}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -2312,7 +2503,7 @@ export function App() {
         setBootstrap((prev) => (prev ? aplicarEdicoesNoBootstrap(prev, proximoMapa) : prev));
         const qtd = data.atualizados ?? itens.length;
         mostrarToast(
-          `${qtd} ${qtd === 1 ? 'jogador atualizado' : 'jogadores atualizados'} para ${posicaoExibicao}!`
+          `${qtd} ${qtd === 1 ? 'jogador atualizado' : 'jogadores atualizados'} para ${posicaoExibicao} (${temporadaAtiva})!`
         );
         return { ok: true };
       } catch {
@@ -2321,7 +2512,7 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [edicoesJogadores, ehAdmin, usuarioLogado?.email, mostrarToast]
+    [edicoesJogadores, ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
   );
 
   const handleAtualizarDisponibilidade = useCallback(
@@ -2343,7 +2534,7 @@ export function App() {
             'X-User-Email': usuarioLogado?.email ?? '',
           },
           body: JSON.stringify({
-            temporada: APP_CONFIG.season.year,
+            temporada: temporadaAtiva,
             rodada,
             idsJogadores,
             status,
@@ -2413,7 +2604,7 @@ export function App() {
         return { ok: false, erro: 'Acesso restrito.' };
       }
       try {
-        const resp = await fetch(`/api/tecnicos/${idTecnico}`, {
+        const resp = await fetch(`/api/tecnicos/${idTecnico}?temporada=${temporadaAtiva}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -2434,7 +2625,7 @@ export function App() {
         setBootstrap((prev) =>
           prev ? aplicarEdicoesNoBootstrap(prev, edicoesJogadores, proximoMapaTec) : prev
         );
-        mostrarToast(`Técnico ${nomeExibicao} salvo com sucesso!`);
+        mostrarToast(`Técnico ${nomeExibicao} salvo em ${temporadaAtiva}!`);
         return { ok: true };
       } catch {
         mostrarToast('Não foi possível salvar no momento. Tente novamente.', 'erro');
@@ -2442,7 +2633,7 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [edicoesJogadores, edicoesTecnicos, ehAdmin, usuarioLogado?.email, mostrarToast]
+    [edicoesJogadores, edicoesTecnicos, ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
   );
 
   const handleRestaurarEdicaoTecnico = useCallback(
@@ -2452,7 +2643,7 @@ export function App() {
         return { ok: false, erro: 'Acesso restrito.' };
       }
       try {
-        const resp = await fetch(`/api/tecnicos/${idTecnico}`, {
+        const resp = await fetch(`/api/tecnicos/${idTecnico}?temporada=${temporadaAtiva}`, {
           method: 'DELETE',
           headers: {
             'X-User-Email': usuarioLogado?.email ?? '',
@@ -2477,7 +2668,7 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [edicoesJogadores, edicoesTecnicos, ehAdmin, usuarioLogado?.email, mostrarToast]
+    [edicoesJogadores, edicoesTecnicos, ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
   );
 
   const handleCriarTransferenciaMercado = useCallback(
@@ -2500,7 +2691,7 @@ export function App() {
             'X-User-Email': usuarioLogado?.email ?? '',
           },
           body: JSON.stringify({
-            temporada: APP_CONFIG.season.year,
+            temporada: temporadaAtiva,
             ...params,
           }),
         });
@@ -2523,8 +2714,8 @@ export function App() {
             : clubesPorId.get(params.idClubeDestino ?? 0)?.nome ?? 'novo clube';
         mostrarToast(
           params.tipo === 'vendido'
-            ? `${nomeJog} marcado como Vendido e removido do campeonato!`
-            : `${nomeJog} transferido para ${nomeDest}!`
+            ? `${nomeJog} marcado como Vendido em ${temporadaAtiva}!`
+            : `${nomeJog} transferido para ${nomeDest} (${temporadaAtiva})!`
         );
         return { ok: true };
       } catch {
@@ -2533,7 +2724,7 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [ehAdmin, usuarioLogado?.email, jogadoresPorId, clubesPorId, mostrarToast]
+    [ehAdmin, usuarioLogado?.email, temporadaAtiva, jogadoresPorId, clubesPorId, mostrarToast]
   );
 
   const handleCancelarTransferenciaMercado = useCallback(
@@ -2544,7 +2735,7 @@ export function App() {
       }
       try {
         const resp = await fetch(
-          `/api/mercado/transferencias/${encodeURIComponent(idTransferencia)}?temporada=${APP_CONFIG.season.year}`,
+          `/api/mercado/transferencias/${encodeURIComponent(idTransferencia)}?temporada=${temporadaAtiva}`,
           {
             method: 'DELETE',
             headers: {
@@ -2572,7 +2763,7 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [ehAdmin, usuarioLogado?.email, mostrarToast]
+    [ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
   );
 
   const handleSalvarSumula = useCallback(
@@ -2596,7 +2787,7 @@ export function App() {
             'X-User-Email': usuarioLogado?.email ?? '',
           },
           body: JSON.stringify({
-            temporada: APP_CONFIG.season.year,
+            temporada: temporadaAtiva,
             rodada: params.rodada,
             golsMandante: params.golsMandante,
             golsVisitante: params.golsVisitante,
@@ -2621,7 +2812,7 @@ export function App() {
         const rodProx = params.rodada + 1;
         if (rodProx <= APP_CONFIG.season.totalRounds) {
           if (rodProx === rodadaDisponibilidadeEditor || rodProx === rodadaAtualAtiva) {
-            const mapaAtualizado = await carregarDisponibilidadeRodada(rodProx);
+            const mapaAtualizado = await carregarDisponibilidadeRodada(rodProx, temporadaAtiva);
             if (mapaAtualizado) {
               if (rodProx === rodadaDisponibilidadeEditor) {
                 setIndisponiveisEditor(mapaAtualizado);
@@ -2649,6 +2840,7 @@ export function App() {
     [
       ehAdmin,
       usuarioLogado?.email,
+      temporadaAtiva,
       rodadaDisponibilidadeEditor,
       rodadaAtualAtiva,
       carregarDisponibilidadeRodada,
@@ -2674,7 +2866,7 @@ export function App() {
             'X-User-Email': usuarioLogado?.email ?? '',
           },
           body: JSON.stringify({
-            temporada: APP_CONFIG.season.year,
+            temporada: temporadaAtiva,
             rodada,
             valido,
           }),
@@ -2703,8 +2895,178 @@ export function App() {
         return { ok: false, erro: 'Sem conexão no momento.' };
       }
     },
-    [ehAdmin, usuarioLogado?.email, mostrarToast]
+    [ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
   );
+
+  const handleSalvarEdicaoCalendario = useCallback(
+    async (params: {
+      idJogo: number;
+      rodada: number;
+      data: string;
+      hora: string | null;
+      adiado: boolean;
+      idMandante: number;
+      idVisitante: number;
+      valido: boolean;
+    }): Promise<{ ok: boolean; erro?: string }> => {
+      if (!ehAdmin) {
+        mostrarToast('Acesso restrito ao administrador.', 'erro');
+        return { ok: false, erro: 'Acesso restrito.' };
+      }
+      try {
+        const resp = await fetch(`/api/calendario/edicoes/${params.idJogo}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': usuarioLogado?.email ?? '',
+          },
+          body: JSON.stringify({
+            temporada: temporadaAtiva,
+            ...params,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          edicoes?: CalendarioEdicaoJogo[];
+          jogosDesmarcados?: JogoDesmarcadoCalendario[];
+          detail?: string;
+        };
+        if (!resp.ok) {
+          const msg = data.detail ?? 'Não foi possível salvar a alteração do jogo.';
+          mostrarToast(msg, 'erro');
+          return { ok: false, erro: msg };
+        }
+        setCalendarioEdicoes(data.edicoes ?? []);
+        if (data.jogosDesmarcados) {
+          setJogosDesmarcados(data.jogosDesmarcados);
+        }
+        setApiAdminConectada(true);
+        mostrarToast(
+          params.adiado
+            ? 'Jogo marcado como adiado (Sem data)!'
+            : 'Informações do jogo atualizadas no calendário!'
+        );
+        return { ok: true };
+      } catch {
+        mostrarToast('Não foi possível salvar o jogo no momento.', 'erro');
+        setApiAdminConectada(false);
+        return { ok: false, erro: 'Sem conexão no momento.' };
+      }
+    },
+    [ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
+  );
+
+  const handleSalvarMercadoConfig = useCallback(
+    async (params: {
+      rodada: number;
+      fechamentoEm: string | null;
+      fechadoManual?: boolean;
+    }): Promise<{ ok: boolean; erro?: string }> => {
+      if (!ehAdmin) {
+        mostrarToast('Acesso restrito ao administrador.', 'erro');
+        return { ok: false, erro: 'Acesso restrito.' };
+      }
+      try {
+        const resp = await fetch('/api/mercado/config', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': usuarioLogado?.email ?? '',
+          },
+          body: JSON.stringify({
+            temporada: temporadaAtiva,
+            rodada: params.rodada,
+            fechamentoEm: params.fechamentoEm,
+            fechadoManual: Boolean(params.fechadoManual),
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          config?: MercadoConfigRodada;
+          detail?: string;
+        };
+        if (!resp.ok) {
+          const msg = data.detail ?? 'Não foi possível salvar o fechamento do mercado.';
+          mostrarToast(msg, 'erro');
+          return { ok: false, erro: msg };
+        }
+        if (data.config) {
+          setMercadoConfig(data.config);
+        }
+        setAgoraMs(Date.now());
+        setApiAdminConectada(true);
+        mostrarToast('Data e horário de fechamento do mercado salvos!');
+        return { ok: true };
+      } catch {
+        mostrarToast('Não foi possível salvar o fechamento no momento.', 'erro');
+        setApiAdminConectada(false);
+        return { ok: false, erro: 'Sem conexão no momento.' };
+      }
+    },
+    [ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
+  );
+
+  const handleAbrirMercado = useCallback(
+    async (rodada: number): Promise<{ ok: boolean; erro?: string }> => {
+      if (!ehAdmin) {
+        mostrarToast('Acesso restrito ao administrador.', 'erro');
+        return { ok: false, erro: 'Acesso restrito.' };
+      }
+      try {
+        const resp = await fetch('/api/mercado/config/abrir', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Email': usuarioLogado?.email ?? '',
+          },
+          body: JSON.stringify({
+            temporada: temporadaAtiva,
+            rodada,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          config?: MercadoConfigRodada;
+          detail?: string;
+        };
+        if (!resp.ok) {
+          const msg = data.detail ?? 'Não foi possível abrir o mercado.';
+          mostrarToast(msg, 'erro');
+          return { ok: false, erro: msg };
+        }
+        if (data.config) {
+          setMercadoConfig(data.config);
+        }
+        setAgoraMs(Date.now());
+        setApiAdminConectada(true);
+        mostrarToast(`Mercado da Rodada ${rodada} (${temporadaAtiva}) aberto imediatamente!`);
+        return { ok: true };
+      } catch {
+        mostrarToast('Não foi possível abrir o mercado no momento.', 'erro');
+        setApiAdminConectada(false);
+        return { ok: false, erro: 'Sem conexão no momento.' };
+      }
+    },
+    [ehAdmin, usuarioLogado?.email, temporadaAtiva, mostrarToast]
+  );
+
+  const handleClicarAba = useCallback(
+    (destino: AbaId) => {
+      if (destino === 'editar' && ehAdmin) {
+        setModalEscolherTemporadaEditor(true);
+        return;
+      }
+      setAba(destino);
+    },
+    [ehAdmin]
+  );
+
+  const handleEscolherTemporadaParaEditar = useCallback((ano: 2026 | 2027) => {
+    setModalEscolherTemporadaEditor(false);
+    setTemporadaAtiva(ano);
+    setAba('editar');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   // Tela de login/cadastro abre INSTANTANEAMENTE sem esperar bootstrap ou API
   if (!usuarioLogado) {
@@ -2810,7 +3172,7 @@ export function App() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setAba(item.id)}
+                    onClick={() => handleClicarAba(item.id)}
                     className={`inline-flex items-center gap-1.5 rounded-xl px-3 xl:px-4 py-2 text-xs xl:text-sm font-extrabold whitespace-nowrap transition-colors ${
                       ativo
                         ? 'bg-emerald-500 text-slate-950 shadow-sm'
@@ -2824,8 +3186,39 @@ export function App() {
               })}
           </nav>
 
-          {/* Status rápido da rodada, patrimônio, notificações e sincronização (Salvo apenas para admin) */}
+          {/* Slicer de temporada (2026 / 2027), status da rodada, patrimônio, notificações e conta */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 tabular-nums">
+            <div
+              role="group"
+              aria-label="Selecionar temporada"
+              className="inline-flex items-center rounded-xl bg-white/5 p-0.5 ring-1 ring-white/10"
+            >
+              {([2026, 2027] as const).map((ano) => (
+                <button
+                  key={ano}
+                  type="button"
+                  onClick={() => setTemporadaAtiva(ano)}
+                  className={`rounded-lg px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-black transition-colors ${
+                    temporadaAtiva === ano
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {ano}
+                </button>
+              ))}
+            </div>
+
+            {mercadoFechado && (
+              <span
+                title="Mercado fechado — alterações na escalação bloqueadas"
+                className="hidden sm:inline-flex items-center gap-1 rounded-xl bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-black text-rose-200 ring-1 ring-rose-400/40 whitespace-nowrap"
+              >
+                <Lock className="h-3 w-3 shrink-0" />
+                Fechado
+              </span>
+            )}
+
             {ehAdmin && (
               <button
                 type="button"
@@ -2872,7 +3265,7 @@ export function App() {
 
             <span className="rounded-xl bg-amber-400/15 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-black text-amber-300 ring-1 ring-amber-400/35 whitespace-nowrap">
               {temporadaEncerrada
-                ? 'Fim 2026'
+                ? `Fim ${temporadaAtiva}`
                 : `R${estado.rodadaAtual}/${APP_CONFIG.season.totalRounds}`}
             </span>
             <span className="hidden xs:inline-flex rounded-xl bg-emerald-500/15 px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-black text-emerald-300 ring-1 ring-emerald-400/30 whitespace-nowrap">
@@ -2990,7 +3383,9 @@ export function App() {
                     <PitchView
                       rodadaAtual={estado.rodadaAtual}
                       confirmada={estado.confirmadaRodadaAtual}
-                      podeAvancarRodada={ehAdmin}
+                      mercadoFechado={mercadoFechado}
+                      fechamentoMercadoTexto={fechamentoMercadoTexto}
+                      podeAvancarRodada={ehAdmin && temporadaAtiva === 2026}
                       carregandoAvanco={carregandoAvanco}
                       escalacao={estado.escalacaoAtual}
                       caixa={estado.caixa}
@@ -3029,6 +3424,7 @@ export function App() {
                   <div className="hidden lg:block lg:col-span-6 lg:sticky lg:top-20">
                     <MarketPanel
                       confirmada={estado.confirmadaRodadaAtual}
+                      mercadoFechado={mercadoFechado}
                       modoReserva={modoReserva}
                       filtroPosicao={filtroPosicao}
                       tetoPrecoInicial={tetoPrecoReserva}
@@ -3068,6 +3464,7 @@ export function App() {
           <div>
             <MarketPanel
               confirmada={estado.confirmadaRodadaAtual}
+              mercadoFechado={mercadoFechado}
               modoReserva={modoReserva}
               filtroPosicao={filtroPosicao}
               tetoPrecoInicial={tetoPrecoReserva}
@@ -3123,9 +3520,12 @@ export function App() {
         {aba === 'jogos' && (
           <div>
             <MatchesTab
+              temporada={temporadaAtiva}
               rodadaAtual={estado.rodadaAtual}
               agenda={agendaValidaPorRodada}
               rodadasReveladas={estado.rodadasReveladas}
+              sumulasSalvas={sumulasSalvas}
+              clubes={bootstrap.clubes}
               clubesPorId={clubesPorId}
               classificacaoAtual={classificacaoAtual}
               tabelaFinal2025={bootstrap.tabelaFinal2025}
@@ -3211,10 +3611,11 @@ export function App() {
         {aba === 'editar' && ehAdmin && (
           <div>
             <EditorJogadoresTab
+              temporadaAtiva={temporadaAtiva}
               jogadores={bootstrap.jogadores}
               tecnicos={bootstrap.tecnicos}
               clubes={bootstrap.clubes}
-              agenda={bootstrap.agenda}
+              agenda={agendaEditada}
               clubesPorId={clubesPorId}
               clubesAtuaisJogadores={clubesEfetivosJogadores}
               clubesAtuaisTecnicos={estado.clubesAtuaisTecnicos}
@@ -3222,6 +3623,8 @@ export function App() {
               transferenciasMercado={transferenciasMercado}
               sumulasSalvas={sumulasSalvas}
               jogosDesmarcados={jogosDesmarcados}
+              mercadoConfig={mercadoConfig}
+              agoraMs={agoraMs}
               edicoesSalvas={edicoesJogadores}
               edicoesTecnicosSalvas={edicoesTecnicos}
               rodadaAtual={rodadaAtualAtiva}
@@ -3229,6 +3632,10 @@ export function App() {
               indisponiveisPorJogador={indisponiveisEditor}
               carregandoDisponibilidade={carregandoDisponibilidade}
               apiConectada={apiAdminConectada}
+              onTrocarTemporadaEditor={(ano) => setTemporadaAtiva(ano)}
+              onSalvarMercadoConfig={handleSalvarMercadoConfig}
+              onAbrirMercado={handleAbrirMercado}
+              onSalvarEdicaoCalendario={handleSalvarEdicaoCalendario}
               onTrocarRodadaDisponibilidade={setRodadaDisponibilidadeEditor}
               onAtualizarDisponibilidade={handleAtualizarDisponibilidade}
               onCriarTransferenciaMercado={handleCriarTransferenciaMercado}
@@ -3269,7 +3676,7 @@ export function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setAba(item.id)}
+                onClick={() => handleClicarAba(item.id)}
                 className={`flex min-w-[54px] flex-1 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 text-[10px] sm:text-[11px] font-extrabold whitespace-nowrap transition-colors ${
                   ativo
                     ? 'bg-amber-400/15 text-amber-300'
@@ -3283,6 +3690,57 @@ export function App() {
           })}
         </div>
       </nav>
+
+      {/* Modal obrigatório ao clicar em "Editar": escolher 2026 ou 2027 */}
+      {modalEscolherTemporadaEditor && ehAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl border border-emerald-500/35 bg-slate-900 p-5 sm:p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-black text-white">Qual temporada deseja editar?</h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-300">
+                  As informações de 2026 e 2027 são totalmente separadas — o que você alterar em uma
+                  temporada nunca interfere na outra.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalEscolherTemporadaEditor(false)}
+                aria-label="Fechar"
+                className="rounded-xl bg-white/10 p-2 text-slate-300 hover:bg-white/20 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => handleEscolherTemporadaParaEditar(2026)}
+                className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-black/40 p-5 text-center hover:border-emerald-400 hover:bg-emerald-950/40 transition-all"
+              >
+                <span className="text-2xl font-black text-white group-hover:text-emerald-300 tabular-nums">
+                  2026
+                </span>
+                <span className="text-[11px] font-bold text-slate-400">
+                  Temporada em andamento
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleEscolherTemporadaParaEditar(2027)}
+                className="group flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-emerald-400/40 bg-emerald-950/35 p-5 text-center hover:border-[#16E57D] hover:bg-emerald-900/40 transition-all"
+              >
+                <span className="text-2xl font-black text-[#16E57D] tabular-nums">2027</span>
+                <span className="text-[11px] font-bold text-emerald-200/85">
+                  Planejamento &amp; Fechamento
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modais globais */}
       <Suspense fallback={null}>
